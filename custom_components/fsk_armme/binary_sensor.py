@@ -47,7 +47,10 @@ async def async_setup_entry(
         rows = coordinator.data.zones if partition is None else coordinator.extra_zones[partition]
         for number, row in enumerate(rows, 1):
             fields: tuple[str, ...] = (*_ZONE_FIELDS, *_ZONE_DETAILS)
-            if partition is not None or not coordinator.can_bypass(number):
+            # Missing primary rows temporarily disable switches, not write support.
+            if partition is not None or (
+                coordinator.data.partition_available and not coordinator.can_bypass(number)
+            ):
                 fields = (*fields, "bypassed")
             for field in fields:
                 if getattr(row, field) is None:
@@ -156,7 +159,7 @@ class ArmmeComBinarySensor(ArmmeEntity, BinarySensorEntity):
         self._channel = channel
         self._index = number - 1
         self._attr_translation_key = "com_input" if channel == "inputs" else "com_output"
-        names = coordinator.properties.names
+        names = coordinator.names
         labels = names.input_names if channel == "inputs" else names.output_names
         self._attr_translation_placeholders = {
             "name": (labels or {}).get(str(number)) or str(number)

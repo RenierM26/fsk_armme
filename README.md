@@ -89,11 +89,17 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   entire entry. It also applies to automations and the stay-profile action.
   It does not cancel a command already in progress. Monitoring still opens
   sessions using the saved code. This option is also available during setup.
-- **Polling interval** is 30 seconds by default (15–86400). Each extra
-  partition adds one sequential panel session to the usual one per poll.
+- **Polling interval** is 30 seconds by default. New intervals must be
+  15–86400 seconds. You can keep a longer interval from 0.2.0 when saving
+  other settings. Each extra partition adds one sequential panel session
+  to the usual one per poll.
   **Communicator refresh interval** controls the cache, not a second poll
   timer. The default is 300 seconds; 0 requests fresh data on every
   snapshot, including each additional partition. Maximum: 86400 seconds.
+
+If someone saves different options while your form is open, ArmME rejects
+the older form without applying any changes. Reopen **Configure** to review
+the current settings.
 
 ## Device preview
 

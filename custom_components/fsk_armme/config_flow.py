@@ -27,10 +27,12 @@ from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary
 from pyfskelec.async_client import AsyncArmMEClient
 
 from .api import (
+    async_get_panel_names,
     configured_partition,
     create_client,
     eligible,
     matches_entry,
+    partition_number,
     valid_panel_code,
     whole_number,
 )
@@ -86,11 +88,6 @@ def _partition_field(choices: list[SelectOptionDict]) -> Any:
     return _PartitionSelector(
         SelectSelectorConfig(options=choices, mode=SelectSelectorMode.DROPDOWN)
     )
-
-
-def _partition(value: object, limit: int) -> int | None:
-    n = whole_number(value)
-    return n if n is not None and n >= 1 and (not limit or n <= limit) else None
 
 
 class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -175,9 +172,8 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             cap = await self._client.get_device_capability(device.device_id)
             if cap.device_type_id == device.device_type_id and cap.partitions > 0:
                 self._limit = cap.partitions
-                props = await self._client.get_device_properties(device.device_id)
-                if props.device_id == device.device_id:
-                    names = props.names.partition_names or {}
+                labels = await async_get_panel_names(self._client, device.device_id)
+                names = labels.partition_names or {}
         except ArmMEAuthError:
             return self.async_show_form(
                 step_id="user", data_schema=self._user_schema(), errors={"base": "invalid_auth"}
@@ -204,7 +200,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         read_only = False
         if user_input is not None:
-            target = _partition(user_input[CONF_PARTITION], self._limit)
+            target = partition_number(user_input[CONF_PARTITION], self._limit)
             read_only = user_input[CONF_READ_ONLY]
             if user_input[CONF_DEVICE_ID] != selected:
                 errors["base"] = "device_missing"
@@ -359,8 +355,17 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
 class ArmmeOptionsFlow(OptionsFlowWithReload):
     """Use HA's single reload path when options actually change."""
 
+    _original_options: Mapping[str, Any] | None = None
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         entry = self.config_entry
+        # Core replaces the immutable options mapping on each change. Never
+        # write stale form defaults over a newer target or read-only decision.
+        if user_input is None:
+            self._original_options = entry.options
+        elif self._original_options is not entry.options:
+            return self.async_abort(reason="options_changed")
+
         current = configured_partition(entry)
         partition = current
         seconds = entry.options.get(CONF_UPDATE_INTERVAL, _DEFAULT_SECONDS)
@@ -373,13 +378,13 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         if entry.state is ConfigEntryState.LOADED:
             coordinator = entry.runtime_data
             limit = coordinator.capability.partitions
-            choices = _partition_choices(limit, coordinator.properties.names.partition_names or {})
+            choices = _partition_choices(limit, coordinator.names.partition_names or {})
             extras = [
                 o for o in choices if coordinator.device.has_partition_access(int(o["value"]))
             ]
         errors = {}
         if user_input is not None:
-            target = _partition(user_input[CONF_PARTITION], limit)
+            target = partition_number(user_input[CONF_PARTITION], limit)
             interval = whole_number(user_input[CONF_UPDATE_INTERVAL])
             cache = whole_number(user_input[CONF_COM_INTERVAL])
             read_only = user_input[CONF_READ_ONLY]
@@ -387,7 +392,12 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 extra = sorted({int(n) for n in user_input[CONF_EXTRA_PARTITIONS]})
             if target is None:
                 errors[CONF_PARTITION] = "invalid_partition"
-            elif interval is None or not MIN_UPDATE_INTERVAL.total_seconds() <= interval <= 86400:
+            elif (
+                interval is None
+                or interval < MIN_UPDATE_INTERVAL.total_seconds()
+                # 0.2.0 allowed longer intervals. Only cap new choices.
+                or (interval > 86400 and interval != whole_number(seconds))
+            ):
                 errors[CONF_UPDATE_INTERVAL] = "interval_too_short"
             elif cache is None or not 0 <= cache <= 86400:
                 errors[CONF_COM_INTERVAL] = "invalid_communicator_interval"

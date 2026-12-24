@@ -27,7 +27,6 @@ from pyfskelec import (
     ArmMERequestError,
     CommandRejectedError,
     DeviceCapability,
-    DeviceProperties,
     DeviceSummary,
     PanelOpenRejectedError,
     PanelSessionError,
@@ -35,8 +34,15 @@ from pyfskelec import (
     ZoneStatus,
 )
 from pyfskelec.async_client import MonitoringSnapshot
+from pyfskelec.models import DeviceConfigNames
 
-from .api import configured_partition, create_client, matches_entry, valid_panel_code
+from .api import (
+    async_get_panel_names,
+    configured_partition,
+    create_client,
+    matches_entry,
+    valid_panel_code,
+)
 from .const import (
     COMMUNICATOR_INTERVAL,
     CONF_COM_INTERVAL,
@@ -61,7 +67,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     """Share immutable snapshots; never retain a panel session ID."""
 
     device: DeviceSummary
-    properties: DeviceProperties
+    names: DeviceConfigNames
     capability: DeviceCapability
 
     def __init__(self, hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
@@ -115,7 +121,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             if device is None or not matches_entry(device, data):
                 raise ConfigEntryError(translation_domain=DOMAIN, translation_key="device_missing")
             self.device = device
-            self.properties = await self.client.get_device_properties(device.device_id)
+            self.names = await async_get_panel_names(self.client, device.device_id)
             self.capability = await self.client.get_device_capability(device.device_id)
         except ArmMEAuthError:
             raise ConfigEntryAuthFailed(translation_domain=DOMAIN, translation_key="auth") from None

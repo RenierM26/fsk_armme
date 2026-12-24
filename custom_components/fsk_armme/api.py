@@ -8,6 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pyfskelec import DeviceSummary
 from pyfskelec.async_client import AsyncArmMEClient
+from pyfskelec.models import DeviceConfigNames
 
 from .const import (
     COMMUNICATOR_INTERVAL,
@@ -30,12 +31,27 @@ def whole_number(value: object) -> int | None:
     return None
 
 
+def partition_number(value: object, limit: int = 0) -> int | None:
+    """Respect both the reported capacity and a signed 64-bit storage bound."""
+    number = whole_number(value)
+    if number is None or not 1 <= number <= (1 << 63) - 1:
+        return None
+    return number if not limit or number <= limit else None
+
+
 def configured_partition(entry: ConfigEntry) -> int | None:
     """Retain the data-only v1 fallback without guessing an invalid saved target."""
-    number = whole_number(
+    return partition_number(
         entry.options.get(CONF_PARTITION, entry.data.get(CONF_PARTITION, DEFAULT_PARTITION))
     )
-    return number if number is not None and number > 0 else None
+
+
+async def async_get_panel_names(client: AsyncArmMEClient, device_id: int) -> DeviceConfigNames:
+    """Never label selectors, zones or controls with another panel's metadata."""
+    properties = await client.get_device_properties(device_id)
+    if properties.device_id != device_id:
+        return DeviceConfigNames.from_json_string(None)
+    return properties.names
 
 
 def create_client(

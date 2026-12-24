@@ -4,7 +4,9 @@
 
 - Choose a named primary partition when supported. Reject invalid numbers
   without rounding and warn before redirecting existing zone automations.
-  Keep your entry, entity IDs and polling settings on upgrade.
+  Keep your entry, entity IDs and polling settings on upgrade, including
+  existing intervals over 24 hours. Stale Configure forms cannot overwrite
+  a newer read-only setting or primary partition.
 - Optionally monitor extra partitions with read-only zone sensors. Each
   adds a separate session per refresh. The primary is still the only
   target for bypass switches. No extra partitions are selected by default.
@@ -15,7 +17,8 @@
   by default), reported bypass state for non-controllable zones and a
   configurable communicator cache (default five minutes).
 - Surface rejected panel access and unconfirmed sessions in Repairs.
-  Existing safety blocks and manual recovery requirements still apply.
+  Dismissing a Repair applies only to that incident. Existing safety
+  blocks and manual recovery requirements still apply.
 - Adopt Core's exception-based entry setup/unload and run CI for the
   minimum supported and latest stable Home Assistant versions.
 

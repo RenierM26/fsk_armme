@@ -68,6 +68,9 @@ def defer_session(hass: HomeAssistant, entry: ConfigEntry, *, rejected: bool = F
     guard = {"id": uuid4().hex, "review_at": time() + _REVIEW_DELAY}
     hass.config_entries.async_update_entry(entry, data={**entry.data, key: guard})
     if reason := blocked_reason(entry):
+        # A new guard is a new incident, even when the reason is unchanged.
+        # Re-reporting an existing guard at setup must keep its dismissal.
+        ir.async_delete_issue(hass, DOMAIN, f"access_{entry.entry_id}")
         async_report_block(hass, entry, reason)
     if entry.state is not ConfigEntryState.LOADED:
         # Failed and replacement setups already surface the error directly.

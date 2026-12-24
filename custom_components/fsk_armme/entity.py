@@ -40,13 +40,13 @@ class ArmmeEntity(CoordinatorEntity[ArmmeDataUpdateCoordinator]):
 
 def partition_name(coordinator: ArmmeDataUpdateCoordinator, number: int) -> str:
     """Resolve a user label without confusing a missing name with a missing row."""
-    names = coordinator.properties.names.partition_names or {}
+    names = coordinator.names.partition_names or {}
     return names.get(str(number)) or f"Partition {number}"
 
 
 def zone_name(coordinator: ArmmeDataUpdateCoordinator, number: int) -> str:
     """Use the same label for a zone and its controls."""
-    return coordinator.properties.names.zone_names.get(str(number)) or f"Zone {number}"
+    return coordinator.names.zone_names.get(str(number)) or f"Zone {number}"
 
 
 @callback
