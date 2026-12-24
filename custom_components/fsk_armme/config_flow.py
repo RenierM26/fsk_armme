@@ -44,6 +44,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
     _username = ""
     _password = ""
+    _recovery_guard: object = None
     _devices: dict[str, DeviceSummary]
 
     async def _discover(self, username: str, password: str) -> str | None:
@@ -147,15 +148,21 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         entry = self._get_reconfigure_entry()
-        if entry.data.get(CONF_SESSION_UNCONFIRMED):
+        if guard := entry.data.get(CONF_SESSION_UNCONFIRMED):
+            self._recovery_guard = guard
             return await self.async_step_confirm_session()
         return await self._credentials(entry, "reconfigure", user_input)
 
     async def async_step_confirm_session(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Only an explicit recovery confirmation allows a replacement session."""
+        """A manual confirmation may shorten only the wait that the user saw."""
         entry = self._get_reconfigure_entry()
+        if (
+            not self._recovery_guard
+            or entry.data.get(CONF_SESSION_UNCONFIRMED) != self._recovery_guard
+        ):
+            return self.async_abort(reason="session_changed")
         if user_input is not None and user_input.get(CONF_SESSION_ENDED) is True:
             data = dict(entry.data)
             data.pop(CONF_SESSION_UNCONFIRMED, None)

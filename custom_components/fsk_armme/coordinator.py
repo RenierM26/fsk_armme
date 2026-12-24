@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import timedelta
 from typing import Literal
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import (
@@ -17,7 +17,11 @@ from homeassistant.exceptions import (
     HomeAssistantError,
     ServiceValidationError,
 )
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import (
+    DataUpdateCoordinator,
+    UpdateFailed,
+    UpdateFailedUnreachable,
+)
 from pyfskelec import (
     ArmMEAuthError,
     ArmMERequestError,
@@ -43,6 +47,7 @@ from .const import (
     DOMAIN,
     MIN_UPDATE_INTERVAL,
 )
+from .session_recovery import confirm_session, defer_session
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -89,19 +94,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self._last_published = current
         super().async_update_listeners()
 
-    @callback
-    def _block_session(self) -> None:
-        """Record uncertainty before releasing the transaction to a waiting unload."""
-        if not self.entry.data.get(CONF_SESSION_UNCONFIRMED):
-            self.hass.config_entries.async_update_entry(
-                self.entry, data={**self.entry.data, CONF_SESSION_UNCONFIRMED: True}
-            )
-
     async def _async_setup(self) -> None:
         """Resolve identity and capabilities once, not on every poll."""
         data = self.entry.data
-        if data.get(CONF_SESSION_UNCONFIRMED):
-            raise ConfigEntryError(translation_domain=DOMAIN, translation_key="session")
         if not valid_panel_code(data[CONF_PANEL_CODE]):
             raise ConfigEntryAuthFailed(translation_domain=DOMAIN, translation_key="invalid_code")
         try:
@@ -130,14 +125,18 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         async with self._transaction:
             if self._closing:
                 raise UpdateFailed("Entry unloading")
+            recovering = bool(self.entry.data.get(CONF_SESSION_UNCONFIRMED))
+            if recovering and self.entry.state is not ConfigEntryState.SETUP_IN_PROGRESS:
+                # Only a new setup can perform the delayed status probe.
+                raise UpdateFailedUnreachable(translation_domain=DOMAIN, translation_key="session")
             try:
-                return await self.client.read_snapshot(
+                snapshot = await self.client.read_snapshot(
                     self.device, self.entry.data[CONF_PANEL_CODE], partition=self.partition
                 )
             except asyncio.CancelledError:
                 # A cancelled read still waits for the SDK's cleanup outcome.
                 if self.client.panel_session_pending(self.device.device_id):
-                    self._block_session()
+                    defer_session(self.hass, self.entry)
                     self.async_set_update_error(
                         HomeAssistantError(translation_domain=DOMAIN, translation_key="session")
                     )
@@ -147,8 +146,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     translation_domain=DOMAIN, translation_key="auth"
                 ) from None
             except PanelSessionError:
-                self._block_session()
-                raise ConfigEntryError(
+                defer_session(self.hass, self.entry)
+                if self.entry.state is ConfigEntryState.SETUP_IN_PROGRESS:
+                    # The per-entry timer owns this retry instead of Core's short backoff.
+                    raise ConfigEntryError(
+                        translation_domain=DOMAIN, translation_key="session"
+                    ) from None
+                raise UpdateFailedUnreachable(
                     translation_domain=DOMAIN, translation_key="session"
                 ) from None
             except CommandRejectedError:
@@ -156,9 +160,16 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     translation_domain=DOMAIN, translation_key="open_rejected"
                 ) from None
             except ArmMERequestError:
+                if recovering:
+                    defer_session(self.hass, self.entry)
+                    raise ConfigEntryError(
+                        translation_domain=DOMAIN, translation_key="session"
+                    ) from None
                 raise UpdateFailed(
                     translation_domain=DOMAIN, translation_key="cannot_connect"
                 ) from None
+            confirm_session(self.hass, self.entry)
+            return snapshot
 
     def partition_status(self, number: int) -> PartitionStatus | None:
         """Never substitute the first partition for a missing row."""
@@ -211,7 +222,11 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     async def _command(self) -> AsyncIterator[None]:
         """Translate failures without logging provider messages or retrying a write."""
         async with self._transaction:
-            if self._closing or not self.last_update_success:
+            if (
+                self._closing
+                or not self.last_update_success
+                or self.entry.data.get(CONF_SESSION_UNCONFIRMED)
+            ):
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="unavailable")
             try:
                 yield
@@ -220,7 +235,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 # still have reached the panel. Only a later read can confirm it.
                 key = "unconfirmed"
                 if self.client.panel_session_pending(self.device.device_id):
-                    self._block_session()
+                    defer_session(self.hass, self.entry)
                     key = "session"
                 self.async_set_update_error(
                     HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
@@ -239,7 +254,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 # A write may have reached the panel. Do not present old data as current.
                 key = "unconfirmed"
                 if isinstance(err, PanelSessionError):
-                    self._block_session()
+                    defer_session(self.hass, self.entry)
                     key = "session"
                 error = HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
                 self.async_set_update_error(error)

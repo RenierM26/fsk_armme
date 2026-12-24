@@ -75,11 +75,19 @@ Short-lived changes between polls may not be observed.
   once and checks the resulting state before confirming it. If an action is
   **unconfirmed**, check the panel or the ArmME app before trying again.
   An exit delay can outlast the confirmation window.
-- If opening or closing a session cannot be confirmed, automatic reloads
-  and restarts will not open another session. Check the panel in ArmME and
-  wait until the previous session has ended. Then go to **Settings → Devices
-  & services → ArmME → Reconfigure** and confirm it has ended. This starts a
-  fresh read, not a repeat of the previous command. If unsure, leave it blocked.
+- If ArmME cannot confirm a session opened or closed, controls stay
+  unavailable. After **five minutes** Home Assistant automatically retries
+  a status read, including during initial setup. It signs in again, verifies
+  panel identity and starts one new Open → read → Close transaction. It
+  never replays an alarm command or resends the previous Close.
+- Repeated session failures extend the wait to 10, 20 and then 30 minutes.
+  Reloads and restarts preserve the deadline. The delay is a precaution,
+  not proof that an old session has expired: ArmME does not expose that
+  information through the SDK. A complete read and confirmed Close restore
+  service. Credential or panel-code rejections still need attention.
+- To retry sooner, first verify in ArmME that the previous session has
+  ended, then use **Settings → Devices & services → ArmME → Reconfigure**.
+  Otherwise, leave automatic recovery to run.
 
 ## Troubleshooting
 

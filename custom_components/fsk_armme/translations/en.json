@@ -37,7 +37,7 @@
       },
       "confirm_session": {
         "title": "Confirm the previous session ended",
-        "description": "ArmME could not confirm whether the panel connection closed. Check the panel in the ArmME app and wait for the previous session to end. Confirming starts a new status read; it does not repeat a command.",
+        "description": "ArmME will retry status automatically. To retry sooner, first check in the ArmME app that the previous session has ended. Confirmation starts a new status read and does not repeat a command.",
         "data": {
           "session_ended": "I confirmed the previous panel session has ended"
         }
@@ -52,6 +52,7 @@
       "confirmation_required": "Check the previous session before continuing."
     },
     "abort": {
+      "session_changed": "The recovery status has changed. Check the integration before trying again.",
       "already_configured": "This panel is already configured.",
       "reauth_successful": "ArmME credentials updated.",
       "reconfigure_successful": "ArmME configuration updated."
@@ -137,7 +138,7 @@
       "message": "The reported capabilities do not match the panel."
     },
     "session": {
-      "message": "Panel session unconfirmed. Check the panel in the ArmME app, then use Reconfigure to confirm the session ended."
+      "message": "Panel session unconfirmed. ArmME will retry status automatically after a pause. Check the panel before repeating any command."
     },
     "open_rejected": {
       "message": "ArmME refused to open a panel session. Check the panel code and access permissions."
