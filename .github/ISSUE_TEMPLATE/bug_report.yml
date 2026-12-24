@@ -22,7 +22,7 @@ body:
     attributes:
       label: ArmME integration release or commit
       description: For a manual install from main, include the commit if known.
-      placeholder: "0.1.0.0 or main at a commit"
+      placeholder: "0.2.0 or main at a commit"
     validations:
       required: true
   - type: dropdown

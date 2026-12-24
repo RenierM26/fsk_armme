@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-Changes since [0.1.0.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.1.0.0).
-These features are on `main`, not in the 0.1.0.0 download.
+## [0.2.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.2.0) — 2026-12-24
 
 ### Marketplace
 
-- Look for **FSK ArmME (MiFalcon)** in the Marketplace and **Add integration**.
-  The new name does not change existing entries, devices or entity IDs.
+- The custom Marketplace repository and **Add integration** now show
+  **FSK ArmME (MiFalcon)** instead of **Armme(Beta)**. The new name does
+  not change existing entries, devices or entity IDs.
 - Classify ArmME under **Security & safety → Alarm systems**.
 
 ### Before upgrading
