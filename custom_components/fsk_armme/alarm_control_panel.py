@@ -89,6 +89,12 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
     async def async_alarm_arm_home(self, code: str | None = None) -> None:
         await self.coordinator.async_set_mode(self._number, "stay", code)
 
+    async def async_arm_stay_profile(self, profile: int) -> None:
+        """Select an explicit stay profile without changing the Home default."""
+        await self.coordinator.async_set_mode(
+            self._number, "stay", self.code_or_default_code(None), stay_id=profile
+        )
+
     async def async_alarm_arm_away(self, code: str | None = None) -> None:
         await self.coordinator.async_set_mode(self._number, "away", code)
 

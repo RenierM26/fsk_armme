@@ -5,7 +5,6 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
-from .const import COMMUNICATOR_INTERVAL
 from .coordinator import ArmmeConfigEntry
 
 
@@ -22,7 +21,9 @@ async def async_get_config_entry_diagnostics(
         "poll_seconds": coordinator.update_interval.total_seconds()
         if coordinator.update_interval
         else None,
-        "communicator_seconds": COMMUNICATOR_INTERVAL.total_seconds(),
+        "communicator_seconds": coordinator.communicator_seconds,
+        "read_only": coordinator.read_only,
+        "extra_partition_count": len(coordinator.extra_partitions),
         "bypass": {
             "blocked_reason": coordinator.bypass_blocked_reason,
             "reported_zones": len(coordinator.data.zones),

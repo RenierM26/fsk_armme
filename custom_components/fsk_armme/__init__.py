@@ -1,30 +1,56 @@
 """Home Assistant integration for ArmME alarm systems."""
 
+import probatio
+from homeassistant.components.alarm_control_panel import AlarmControlPanelEntityFeature
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.service import async_register_platform_entity_service
+from homeassistant.helpers.typing import ConfigType
 
+from .api import whole_number
 from .const import DOMAIN, PLATFORMS
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
-from .session_recovery import blocked_reason
+from .session_recovery import async_clear_block, async_report_block, blocked_reason
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> bool:
+def _validate_profile(value: object) -> int:
+    """Never round a profile number to another target."""
+    if (profile := whole_number(value)) is None or profile < 1:
+        raise probatio.Invalid("Expected a positive integer profile")
+    return profile
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the targeted action once, not per account or reload."""
+    async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        "arm_stay_profile",
+        entity_domain=Platform.ALARM_CONTROL_PANEL,
+        schema={probatio.Required("profile"): _validate_profile},
+        func="async_arm_stay_profile",
+        required_features=[AlarmControlPanelEntityFeature.ARM_HOME],
+    )
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
     """Authenticate and obtain a complete first snapshot before adding entities."""
     if reason := blocked_reason(entry):
+        async_report_block(hass, entry, reason)
         raise ConfigEntryError(translation_domain=DOMAIN, translation_key=reason)
     coordinator = ArmmeDataUpdateCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
+    async_clear_block(hass, entry)
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
     """Drain in-flight transactions before a replacement client may open the panel."""
-    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        return False
+    await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
     await entry.runtime_data.async_drain()
-    return True

@@ -6,9 +6,10 @@ from uuid import uuid4
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HassJob, HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later
 
-from .const import CONF_OPEN_REJECTED, CONF_SESSION_UNCONFIRMED
+from .const import CONF_OPEN_REJECTED, CONF_SESSION_UNCONFIRMED, DOMAIN
 
 # Escalate a persistent runtime failure to the entry's setup error in HA.
 # This is NOT a session lifetime. Neither the clock nor a reload permits Open.
@@ -22,6 +23,30 @@ def blocked_reason(entry: ConfigEntry) -> str | None:
     if entry.data.get(CONF_OPEN_REJECTED):
         return "open_rejected"
     return None
+
+
+@callback
+def async_report_block(hass: HomeAssistant, entry: ConfigEntry, reason: str) -> None:
+    """Surface persistent guards, not transient network or account errors."""
+    if hass.config_entries.async_get_entry(entry.entry_id) is not entry:
+        return
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"access_{entry.entry_id}",
+        config_entry_id=entry.entry_id,
+        is_fixable=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key=reason,
+        translation_placeholders={"entry": entry.title},
+        learn_more_url="https://github.com/RenierM26/fsk_armme#session-recovery",
+    )
+
+
+@callback
+def async_clear_block(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Clear only after a fresh snapshot and confirmed Close."""
+    ir.async_delete_issue(hass, DOMAIN, f"access_{entry.entry_id}")
 
 
 def require_credentials(entry: ConfigEntry) -> bool:
@@ -42,6 +67,8 @@ def defer_session(hass: HomeAssistant, entry: ConfigEntry, *, rejected: bool = F
     # Distinguish successive failures even when they happen in the same tick.
     guard = {"id": uuid4().hex, "review_at": time() + _REVIEW_DELAY}
     hass.config_entries.async_update_entry(entry, data={**entry.data, key: guard})
+    if reason := blocked_reason(entry):
+        async_report_block(hass, entry, reason)
     if entry.state is not ConfigEntryState.LOADED:
         # Failed and replacement setups already surface the error directly.
         return

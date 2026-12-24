@@ -12,11 +12,12 @@
       },
       "device": {
         "title": "Select alarm panel",
-        "description": "Select an enabled panel. Enter the numeric panel code, including any leading zeroes. The partition selects which zones to monitor.",
+        "description": "Choose the primary partition for zone activity and bypass switches. Enter the numeric panel code, including leading zeroes. Read-only mode blocks all control commands, not monitoring.",
         "data": {
           "device_id": "Alarm panel",
           "panel_code": "Panel code",
-          "partition": "Default partition"
+          "partition": "Primary partition",
+          "read_only": "Read-only mode"
         }
       },
       "reauth_confirm": {
@@ -43,6 +44,12 @@
           "panel_code": "Replacement panel code",
           "session_ended": "I confirmed the previous panel session has ended"
         }
+      },
+      "select_panel": {
+        "title": "Choose an ArmME panel",
+        "data": {
+          "device_id": "Alarm panel"
+        }
       }
     },
     "error": {
@@ -51,7 +58,8 @@
       "no_devices": "No enabled HTTPS panels were found for this account.",
       "device_missing": "The configured panel is missing, disabled or no longer matches this account.",
       "invalid_code": "Enter the numeric panel code using digits 0–9.",
-      "confirmation_required": "Check the previous session before continuing."
+      "confirmation_required": "Check the previous session before continuing.",
+      "invalid_partition": "Select an existing positive, whole partition number."
     },
     "abort": {
       "session_changed": "The recovery status has changed. Check the integration before trying again.",
@@ -64,16 +72,25 @@
     "step": {
       "init": {
         "title": "ArmME options",
-        "description": "Adjust polling behaviour for the integration.",
+        "description": "**Confirm your zone target before saving.** The primary partition is currently {current}. Changing it redirects the existing zone sensors and bypass switches, including automations that use them. To monitor more zones without moving controls, select additional partitions instead. Each adds a separate session per poll.",
         "data": {
-          "partition": "Partition for zones and bypass switches",
-          "update_interval": "Polling interval (seconds)"
+          "partition": "Primary partition for existing zones and bypass switches",
+          "update_interval": "Polling interval (seconds)",
+          "read_only": "Read-only mode",
+          "communicator_interval": "Communicator refresh interval (seconds)",
+          "extra_partitions": "Additional partitions to monitor"
+        },
+        "data_description": {
+          "read_only": "Block all arm, disarm and bypass commands. Monitoring still uses your saved panel code.",
+          "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
+          "extra_partitions": "Adds read-only zone sensors. Selecting the primary partition here has no effect."
         }
       }
     },
     "error": {
-      "interval_too_short": "Choose a polling interval of at least 15 seconds.",
-      "invalid_partition": "Select an existing partition."
+      "interval_too_short": "Enter a whole number of seconds from 15 to 86400.",
+      "invalid_partition": "Select an existing partition.",
+      "invalid_communicator_interval": "Enter a whole number of seconds from 0 to 86400."
     }
   },
   "entity": {
@@ -117,6 +134,45 @@
       },
       "tamper": {
         "name": "{name} tamper"
+      },
+      "supervision_fault": {
+        "name": "{name} supervision fault"
+      },
+      "armed": {
+        "name": "{name} armed"
+      },
+      "alarmed": {
+        "name": "{name} alarm"
+      },
+      "bypassed": {
+        "name": "{name} bypassed"
+      },
+      "auto_bypassed": {
+        "name": "{name} automatically bypassed"
+      },
+      "manual_bypassed": {
+        "name": "{name} manually bypassed"
+      },
+      "panic_alarmed": {
+        "name": "{name} panic alarm"
+      },
+      "silent_alarmed": {
+        "name": "{name} silent alarm"
+      },
+      "medical_alarmed": {
+        "name": "{name} medical alarm"
+      },
+      "burglar_alarmed": {
+        "name": "{name} burglar alarm"
+      },
+      "other_alarmed": {
+        "name": "{name} other alarm"
+      },
+      "com_input": {
+        "name": "Communicator input {name}"
+      },
+      "com_output": {
+        "name": "Communicator output {name}"
       }
     }
   },
@@ -153,6 +209,34 @@
     },
     "unconfirmed": {
       "message": "The result could not be confirmed. Check the panel state before sending another command."
+    },
+    "read_only": {
+      "message": "Read-only mode is enabled. ArmME control commands are disabled."
+    },
+    "invalid_profile": {
+      "message": "Choose a stay profile supported by this panel."
+    }
+  },
+  "issues": {
+    "session": {
+      "title": "Verify the previous ArmME session for {entry}",
+      "description": "A session could not be confirmed closed. Polling and controls are blocked. Independently verify that the old session ended, then open **Settings → Devices & services → FSK ArmME (MiFalcon) → Reconfigure**. If unsure, leave it blocked. Check the panel before repeating any command."
+    },
+    "open_rejected": {
+      "title": "Check ArmME panel access for {entry}",
+      "description": "The panel refused the saved code or access. Check your code and permissions, then use **Settings → Devices & services → FSK ArmME (MiFalcon) → Reconfigure**. Automatic attempts have stopped."
+    }
+  },
+  "services": {
+    "arm_stay_profile": {
+      "name": "Arm a stay profile",
+      "description": "Arm the selected partition using its configured code and a supported stay profile. This does not disarm or change an armed profile.",
+      "fields": {
+        "profile": {
+          "name": "Stay profile",
+          "description": "A whole profile number, starting at 1. The standard Home action always uses profile 1."
+        }
+      }
     }
   }
 }

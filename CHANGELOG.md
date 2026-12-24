@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Choose a named primary partition when supported. Reject invalid numbers
+  without rounding and warn before redirecting existing zone automations.
+  Keep your entry, entity IDs and polling settings on upgrade.
+- Optionally monitor extra partitions with read-only zone sensors. Each
+  adds a separate session per refresh. The primary is still the only
+  target for bypass switches. No extra partitions are selected by default.
+- Block commands across the entry with read-only mode. Use the new
+  `fsk_armme.arm_stay_profile` action for supported numbered profiles;
+  normal Arm home still uses profile 1.
+- Add optional zone, alarm cause and communicator diagnostics (disabled
+  by default), reported bypass state for non-controllable zones and a
+  configurable communicator cache (default five minutes).
+- Surface rejected panel access and unconfirmed sessions in Repairs.
+  Existing safety blocks and manual recovery requirements still apply.
+- Adopt Core's exception-based entry setup/unload and run CI for the
+  minimum supported and latest stable Home Assistant versions.
+
 ## [0.2.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.2.0) — 2026-12-24
 
 ### Marketplace

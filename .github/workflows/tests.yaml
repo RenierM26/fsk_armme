@@ -13,7 +13,15 @@ permissions:
 
 jobs:
   test:
-    name: Latest stable Home Assistant
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Latest stable Home Assistant
+            core: latest
+          - name: Minimum supported Home Assistant
+            core: minimum
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -25,9 +33,16 @@ jobs:
           python-version: "3.14"
           cache: pip
           cache-dependency-path: requirements-test.txt
-      - name: Install current Core, pinned SDK and checks
+      - name: Install Core, pinned SDK and checks
+        env:
+          CORE_TRACK: ${{ matrix.core }}
         run: |
-          python -m pip install -r requirements-test.txt
+          if [[ "$CORE_TRACK" == minimum ]]; then
+            minimum=$(python -c 'import json; print(json.load(open("hacs.json"))["homeassistant"])')
+            python -m pip install -r requirements-test.txt "homeassistant==$minimum"
+          else
+            python -m pip install -r requirements-test.txt
+          fi
           python -m pip check
       - name: Lint, formatting and types
         run: |

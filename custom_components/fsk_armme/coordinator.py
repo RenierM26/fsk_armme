@@ -36,13 +36,15 @@ from pyfskelec import (
 )
 from pyfskelec.async_client import MonitoringSnapshot
 
-from .api import create_client, matches_entry, valid_panel_code
+from .api import configured_partition, create_client, matches_entry, valid_panel_code
 from .const import (
+    COMMUNICATOR_INTERVAL,
+    CONF_COM_INTERVAL,
     CONF_DEVICE_ID,
+    CONF_EXTRA_PARTITIONS,
     CONF_PANEL_CODE,
-    CONF_PARTITION,
+    CONF_READ_ONLY,
     CONF_UPDATE_INTERVAL,
-    DEFAULT_PARTITION,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MIN_UPDATE_INTERVAL,
@@ -76,19 +78,27 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             always_update=True,
         )
         self.entry = entry
-        self.partition = int(
-            entry.options.get(CONF_PARTITION, entry.data.get(CONF_PARTITION, DEFAULT_PARTITION))
+        if (partition := configured_partition(entry)) is None:
+            raise ConfigEntryError(translation_domain=DOMAIN, translation_key="invalid_partition")
+        self.partition = partition
+        self._read_only = entry.options.get(CONF_READ_ONLY, False) is not False
+        self.communicator_seconds = int(
+            entry.options.get(CONF_COM_INTERVAL, COMMUNICATOR_INTERVAL.total_seconds())
         )
-        self.client = create_client(hass)
+        self.client = create_client(hass, communicator_seconds=self.communicator_seconds)
+        self.extra_partitions: tuple[int, ...] = ()
+        self.extra_zones: dict[int, tuple[ZoneStatus, ...]] = {}
         # Extend the SDK transaction boundary through state publication and unload.
         self._transaction = asyncio.Lock()
         self._closing = False
-        self._last_published: tuple[bool, MonitoringSnapshot | None] | None = None
+        self._last_published: (
+            tuple[bool, MonitoringSnapshot | None, dict[int, tuple[ZoneStatus, ...]]] | None
+        ) = None
 
     @callback
     def async_update_listeners(self) -> None:
         """Compare with what listeners actually saw, including command errors."""
-        current = (self.last_update_success, self.data)
+        current = (self.last_update_success, self.data, self.extra_zones)
         if current == self._last_published:
             return
         self._last_published = current
@@ -115,10 +125,23 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             ) from None
         if self.capability.device_type_id != device.device_type_id:
             raise UpdateFailed(translation_domain=DOMAIN, translation_key="bad_capability")
-        if self.partition < 1 or (
-            self.capability.partitions and self.partition > self.capability.partitions
-        ):
+        if self.capability.partitions and self.partition > self.capability.partitions:
             raise ConfigEntryError(translation_domain=DOMAIN, translation_key="invalid_partition")
+
+        # The primary keeps the v1 IDs and remains the sole bypass target.
+        # Extra targets are opt-in and rechecked against current metadata on every load.
+        self.extra_partitions = tuple(
+            sorted(
+                {
+                    n
+                    for n in self.entry.options.get(CONF_EXTRA_PARTITIONS, ())
+                    if type(n) is int
+                    and n != self.partition
+                    and 1 <= n <= self.capability.partitions
+                    and self.device.has_partition_access(n)
+                }
+            )
+        )
 
     async def _async_update_data(self) -> MonitoringSnapshot:
         """Let the SDK own open/read/close, including cancellation and optional COM."""
@@ -159,7 +182,36 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise UpdateFailedUnreachable(translation_domain=DOMAIN, translation_key=reason)
             pin = self.entry.data[CONF_PANEL_CODE]
             try:
-                return await self.client.read_snapshot(self.device, pin, partition=self.partition)
+                extra: dict[int, tuple[ZoneStatus, ...]] = {}
+                for number in self.extra_partitions:
+                    # Each SDK read owns a full session. Never overlap, reuse or
+                    # retry it. An uncertain session or refused PIN stops the batch.
+                    try:
+                        observed = await self.client.read_snapshot(
+                            self.device, pin, partition=number
+                        )
+                    except PanelSessionError, PanelOpenRejectedError:
+                        raise
+                    except ArmMERequestError:
+                        # A failed optional read with confirmed cleanup only
+                        # invalidates this partition's zone sensors.
+                        pass
+                    else:
+                        if observed.partition_available:
+                            extra[number] = observed.zones
+                    if (
+                        self._closing
+                        or self.entry.state
+                        not in (ConfigEntryState.LOADED, ConfigEntryState.SETUP_IN_PROGRESS)
+                        or pin != self.entry.data[CONF_PANEL_CODE]
+                    ):
+                        raise UpdateFailed("Entry changing")
+                # Read primary last so controls use the latest full panel report.
+                primary = await self.client.read_snapshot(
+                    self.device, pin, partition=self.partition
+                )
+                self.extra_zones = extra
+                return primary
             except asyncio.CancelledError as err:
                 self._record_cancellation(pin, err)
                 raise
@@ -190,11 +242,18 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             self.data.partitions[number - 1] if 1 <= number <= len(self.data.partitions) else None
         )
 
-    def zone_status(self, number: int) -> ZoneStatus | None:
-        """Zone rows are scoped to the selected partition."""
-        if self.data.partition_available and 1 <= number <= len(self.data.zones):
-            return self.data.zones[number - 1]
-        return None
+    def zone_status(self, number: int, partition: int | None = None) -> ZoneStatus | None:
+        """Never substitute the primary row for an unavailable extra partition."""
+        if partition is None:
+            rows = self.data.zones if self.data.partition_available else ()
+        else:
+            rows = self.extra_zones.get(partition, ()) if self.partition_status(partition) else ()
+        return rows[number - 1] if 1 <= number <= len(rows) else None
+
+    @property
+    def read_only(self) -> bool:
+        """Close the write gate as soon as the option is saved, including during reload."""
+        return self._read_only or self.entry.options.get(CONF_READ_ONLY, False) is not False
 
     def can_control(self, partition: int) -> bool:
         """Only advertise writes on an explicitly supported HTTPS target."""
@@ -202,6 +261,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
 
     def _control_blocked_reason(self, partition: int) -> str | None:
         """Use the SDK's account scope without disclosing assignments or roles."""
+        if self.read_only:
+            return "read_only"
         if self.device.is_rest is not True:
             return "https_device_not_confirmed"
         if self.capability.rest_api is False:
@@ -239,6 +300,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     async def _command(self, pin: str) -> AsyncIterator[None]:
         """Translate failures without logging provider messages or retrying a write."""
         async with self._transaction:
+            if self.read_only:
+                raise ServiceValidationError(translation_domain=DOMAIN, translation_key="read_only")
             if self._closing or not self.last_update_success or blocked_reason(self.entry):
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="unavailable")
             try:
@@ -286,7 +349,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self.data = snapshot
         self.async_update_listeners()
 
-    async def async_set_mode(self, number: int, mode: Mode, code: str | None) -> None:
+    async def async_set_mode(
+        self, number: int, mode: Mode, code: str | None, *, stay_id: int = 1
+    ) -> None:
         """Use the SDK's post-command observation, not an optimistic state."""
         pin = self.entry.data[CONF_PANEL_CODE] if code is None else code
         if not valid_panel_code(pin):
@@ -294,8 +359,16 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         async with self._command(pin):
             if not self.can_control(number) or self.partition_status(number) is None:
                 raise ServiceValidationError(translation_domain=DOMAIN, translation_key="rejected")
+            if mode == "stay" and (
+                type(stay_id) is not int
+                or not self.capability.stay_arm
+                or not 1 <= stay_id <= self.capability.stay_arms
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="invalid_profile"
+                )
             status = await self.client.set_partition_mode(
-                self.device, pin, partition=number, mode=mode
+                self.device, pin, partition=number, mode=mode, stay_id=stay_id
             )
             parts = list(self.data.partitions)
             parts[number - 1] = status
@@ -305,7 +378,11 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Always let the SDK start a new verified transaction for a zone."""
         pin = self.entry.data[CONF_PANEL_CODE]
         async with self._command(pin):
-            if not self.can_bypass(number) or self.zone_status(number) is None:
+            if (
+                configured_partition(self.entry) != self.partition
+                or not self.can_bypass(number)
+                or self.zone_status(number) is None
+            ):
                 raise ServiceValidationError(translation_domain=DOMAIN, translation_key="rejected")
             status = await self.client.set_zone_bypass_verified(
                 self.device,
