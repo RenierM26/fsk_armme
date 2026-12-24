@@ -4,7 +4,7 @@
 [![Donate](https://img.shields.io/badge/donate-Coffee-yellow.svg)](https://www.buymeacoffee.com/renierm)
 
 Monitor and control an ArmME (MiFalcon) alarm panel in Home Assistant using
-[pyfskelec](https://pypi.org/project/pyfskelec/0.3.1/). This unofficial
+[pyfskelec](https://github.com/RenierM26/pyfskelec). This unofficial
 integration uses the ArmME cloud over HTTPS. It does not require an MQTT broker.
 
 **Supported version:** latest stable Home Assistant Core, currently **2026.12.3**.
@@ -24,6 +24,19 @@ and `unavailable` are distinct. A missing power reading is **not** a cleared
 AC fault. Do not automatically retry an unconfirmed action.
 
 ## Installation and upgrades
+
+> **PR preview:** This branch temporarily pins the checksummed source of
+> [pyfskelec #25](https://github.com/RenierM26/pyfskelec/pull/25) for
+> panel-wide partition assignments. The PyPI 0.3.1 wheel lacks this fix.
+> Restart Home Assistant after updating the entire component so Core installs
+> the pinned requirement. If you manage dependencies manually, install the
+> exact SDK requirement from `requirements-test.txt` before restarting. Plain
+> pip may skip a same-version build; from this repository's root, in the
+> existing dev environment with the 0.3.1 async dependencies installed, use:
+>
+> ```bash
+> python -m pip install --force-reinstall --no-deps "$(grep '^pyfskelec' requirements-test.txt)"
+> ```
 
 1. In **Settings → Marketplace**, add `https://github.com/RenierM26/fsk_armme`
    as a custom integration repository. Install **ArmME** and restart Home Assistant.
@@ -97,8 +110,15 @@ unavailable, check the selected partition and account permissions, then look
 at `bypass` in the integration diagnostics. The counts compare reported
 zones with controllable ones. The SDK requires both `ZoneBypass` and
 `ZoneStatus`, the zone count and an accessible HTTPS partition.
-`ZonePartitionStatus` alone does not confirm bypass support. After correcting
-permissions, reload the integration to refresh capabilities.
+`ZonePartitionStatus` alone does not confirm bypass support.
+
+ArmME can assign access to the entire panel (`Partition: -1`) or list specific
+partitions. Keep a **positive** partition number in **Configure** in either
+case. A panel-wide assignment never changes the selected target.
+`partition_not_in_access_list` means that the account lists other partitions
+but not the selected one. Check sharing permissions in ArmME and reload the
+integration after a change. Do not switch partitions just to clear this
+warning: doing so retargets the existing zone entities.
 
 Use **Reconfigure** to change the password or panel code. When prompted to
 reauthenticate, use the same ArmME account. Neither flow switches an existing

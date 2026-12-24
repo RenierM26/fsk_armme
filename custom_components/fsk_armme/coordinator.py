@@ -185,23 +185,27 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
 
     def can_control(self, partition: int) -> bool:
         """Only advertise writes on an explicitly supported HTTPS target."""
-        cap = self.capability
-        return (
-            self.device.is_rest is True
-            and cap.rest_api is not False
-            and cap.has_panel is not False
-            and 1 <= partition <= cap.partitions
-            and (
-                not self.device.partition_access
-                or any(access.partition == partition for access in self.device.partition_access)
-            )
-        )
+        return self._control_blocked_reason(partition) is None
+
+    def _control_blocked_reason(self, partition: int) -> str | None:
+        """Use the SDK's account scope without disclosing assignments or roles."""
+        if self.device.is_rest is not True:
+            return "https_device_not_confirmed"
+        if self.capability.rest_api is False:
+            return "rest_api_disabled"
+        if self.capability.has_panel is False:
+            return "panel_not_present"
+        if not 1 <= partition <= self.capability.partitions:
+            return "partition_not_controllable"
+        if not self.device.has_partition_access(partition):
+            return "partition_not_in_access_list"
+        return None
 
     @property
     def bypass_blocked_reason(self) -> str | None:
         """Explain capability and access checks without exposing a zone or panel name."""
-        if not self.can_control(self.partition):
-            return "partition_not_controllable"
+        if reason := self._control_blocked_reason(self.partition):
+            return reason
         if not self.capability.zone_bypass:
             return "zone_bypass_not_advertised"
         if not self.capability.zone_status:

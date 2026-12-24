@@ -90,3 +90,83 @@ async def test_short_zone_count_does_not_drop_extra_rows(hass, entry, panel):
     with pytest.raises(ServiceValidationError):
         await entry.runtime_data.async_set_bypass(2, False)
     assert panel.calls["ZoneBypass"] == 0
+
+
+async def test_panel_wide_bypass(hass, entry, panel):
+    """A panel-wide account must get working controls on the selected partition."""
+    panel.devices[0]["PartitionAccess"] = [{"Partition": -1, "Role": 1}]
+    panel.capability.update(
+        Partitions=8,
+        Zones=64,
+        ZoneBypass=True,
+        ZoneStatus=True,
+        ZonePartitionStatus=False,
+        HasPanel=True,
+        RestApi=True,
+        StayArms=1,
+        SleepArm=False,
+    )
+    panel.zones = [{"ZoneId": n, "IsActive": False, "Bypassed": n == 1} for n in range(1, 65)]
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    ids = _switches(hass, entry)
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["last_update_success"]
+    assert diag["bypass"]["reported_zones"] == len(ids) == 64
+    assert diag["bypass"]["blocked_reason"] is None
+    assert diag["bypass"]["controllable_zones"] == 64
+    for number in range(1, 65):
+        switch = ids[f"TEST-42-zone-{number}-bypass"]
+        assert hass.states.get(switch).state == ("on" if number == 1 else "off")
+
+    assert panel.calls["ZoneBypass"] == 0
+    target = ids["TEST-42-zone-64-bypass"]
+    for service, state in [("turn_on", "on"), ("turn_off", "off")]:
+        await hass.services.async_call("switch", service, {"entity_id": target}, blocking=True)
+        assert hass.states.get(target).state == state
+    assert [
+        (payload["Partition"], payload["ZoneId"], payload["State"])
+        for name, payload in panel.posts
+        if name == "ZoneBypass"
+    ] == [(2, 64, True), (2, 64, False)]
+
+    # After a change to numbered access, the same entities must fail closed.
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 1, "Role": 1}]
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _switches(hass, entry) == ids
+    assert all(hass.states.get(eid).state == "unavailable" for eid in ids.values())
+    opens = panel.calls["Open"]
+    with pytest.raises(ServiceValidationError):
+        await entry.runtime_data.async_set_bypass(64, True)
+    assert panel.calls["Open"] == opens
+    assert panel.calls["ZoneBypass"] == 2
+
+
+@pytest.mark.parametrize(
+    ("device_changes", "cap_changes", "reason"),
+    [
+        ({"IsRest": None}, {}, "https_device_not_confirmed"),
+        ({}, {"RestApi": False}, "rest_api_disabled"),
+        ({}, {"HasPanel": False}, "panel_not_present"),
+        ({"PartitionAccess": [{"Partition": 1}]}, {}, "partition_not_in_access_list"),
+    ],
+)
+async def test_bypass_partition_blocker(hass, entry, panel, device_changes, cap_changes, reason):
+    """Report the specific prerequisite, never an account's raw access list."""
+    panel.devices[0].update(PartitionAccess=[{"Partition": -1, "Role": 1}])
+    panel.devices[0].update(device_changes)
+    panel.capability.update(cap_changes)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["last_update_success"]
+    assert diag["bypass"]["blocked_reason"] == reason
+    assert diag["bypass"]["controllable_zones"] == 0
+    assert "PartitionAccess" not in str(diag)
+    assert hass.states.get("switch.test_panel_gate_bypass").state == "unavailable"
+    opens = panel.calls["Open"]
+    with pytest.raises(ServiceValidationError):
+        await entry.runtime_data.async_set_bypass(1, True)
+    assert panel.calls["Open"] == opens
+    assert not panel.calls["ZoneBypass"]
