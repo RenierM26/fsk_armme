@@ -5,6 +5,10 @@
 Changes since [0.1.0.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.1.0.0).
 These features are on `main`, not in the 0.1.0.0 download.
 
+### Marketplace
+
+- Classify ArmME under **Security & safety → Alarm systems**.
+
 ### Before upgrading
 
 - **Home Assistant Core 2026.12.3 or later is required**, up from 2025.10.0.
