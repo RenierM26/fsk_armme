@@ -26,8 +26,10 @@ AC fault. Do not automatically retry an unconfirmed action.
 ## Installation and upgrades
 
 > **PR preview:** This branch temporarily pins the checksummed source of
-> [pyfskelec #25](https://github.com/RenierM26/pyfskelec/pull/25) for
-> panel-wide partition assignments. The PyPI 0.3.1 wheel lacks this fix.
+> [pyfskelec #26](https://github.com/RenierM26/pyfskelec/pull/26) for
+> distinguishing refused sessions from rejected actions. It includes the
+> [panel-wide access fix](https://github.com/RenierM26/pyfskelec/pull/25).
+> Neither fix is in the PyPI 0.3.1 wheel.
 > Restart Home Assistant after updating the entire component so Core installs
 > the pinned requirement. If you manage dependencies manually, install the
 > exact SDK requirement from `requirements-test.txt` before restarting. Plain
@@ -102,8 +104,11 @@ Short-lived changes between polls may not be observed.
   reauthentication is not confirmation.
 - After a rejection, an older build's pending retry, or a prolonged outage,
   Reconfigure asks for your password and panel code. A rejected Open stops
-  automatic attempts; check the code and permissions before resubmitting.
-  Service resumes only after a fresh status read and confirmed Close.
+  automatic attempts with the saved code, including when opening a session
+  for an alarm or bypass command. A rejected action or a different one-off
+  code does not invalidate the saved code. Check the code and permissions
+  before resubmitting. Service resumes only after a fresh status read and
+  confirmed Close.
 
 ## Troubleshooting
 

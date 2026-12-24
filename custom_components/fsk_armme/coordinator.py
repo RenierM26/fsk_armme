@@ -29,6 +29,7 @@ from pyfskelec import (
     DeviceCapability,
     DeviceProperties,
     DeviceSummary,
+    PanelOpenRejectedError,
     PanelSessionError,
     PartitionStatus,
     ZoneStatus,
@@ -151,9 +152,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise ConfigEntryAuthFailed(
                     translation_domain=DOMAIN, translation_key="auth"
                 ) from None
-            except (PanelSessionError, CommandRejectedError) as err:
-                # Only Open can be explicitly rejected during a snapshot.
-                rejected = isinstance(err, CommandRejectedError)
+            except (PanelSessionError, PanelOpenRejectedError) as err:
+                rejected = isinstance(err, PanelOpenRejectedError)
                 defer_session(self.hass, self.entry, rejected=rejected)
                 key = "open_rejected" if rejected else "session"
                 if self.entry.state is ConfigEntryState.SETUP_IN_PROGRESS:
@@ -218,7 +218,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         return self.bypass_blocked_reason is None and 1 <= zone <= self.capability.zones
 
     @asynccontextmanager
-    async def _command(self) -> AsyncIterator[None]:
+    async def _command(self, pin: str) -> AsyncIterator[None]:
         """Translate failures without logging provider messages or retrying a write."""
         async with self._transaction:
             if self._closing or not self.last_update_success or blocked_reason(self.entry):
@@ -241,6 +241,19 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 error = HomeAssistantError(translation_domain=DOMAIN, translation_key="auth")
                 self.async_set_update_error(error)
                 raise error from None
+            except PanelOpenRejectedError:
+                # A bad one-off service code says nothing about the saved code.
+                # Compare with the current value in case reconfiguration raced Open.
+                if pin == self.entry.data[CONF_PANEL_CODE]:
+                    defer_session(self.hass, self.entry, rejected=True)
+                    error = HomeAssistantError(
+                        translation_domain=DOMAIN, translation_key="open_rejected"
+                    )
+                    self.async_set_update_error(error)
+                    raise error from None
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="rejected"
+                ) from None
             except CommandRejectedError:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="rejected"
@@ -266,7 +279,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         pin = self.entry.data[CONF_PANEL_CODE] if code is None else code
         if not valid_panel_code(pin):
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="invalid_code")
-        async with self._command():
+        async with self._command(pin):
             if not self.can_control(number) or self.partition_status(number) is None:
                 raise ServiceValidationError(translation_domain=DOMAIN, translation_key="rejected")
             status = await self.client.set_partition_mode(
@@ -278,12 +291,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
 
     async def async_set_bypass(self, number: int, bypass: bool) -> None:
         """Always let the SDK start a new verified transaction for a zone."""
-        async with self._command():
+        pin = self.entry.data[CONF_PANEL_CODE]
+        async with self._command(pin):
             if not self.can_bypass(number) or self.zone_status(number) is None:
                 raise ServiceValidationError(translation_domain=DOMAIN, translation_key="rejected")
             status = await self.client.set_zone_bypass_verified(
                 self.device,
-                self.entry.data[CONF_PANEL_CODE],
+                pin,
                 partition=self.partition,
                 zone=number,
                 bypass=bypass,
