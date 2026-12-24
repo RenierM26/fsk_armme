@@ -29,16 +29,18 @@
       },
       "reconfigure": {
         "title": "Update ArmME credentials",
-        "description": "Enter your account password and numeric panel code for this panel. The code is checked when polling resumes.",
+        "description": "Enter your account password and numeric panel code. If prompted, first verify that the previous panel session has ended. Saving starts a new status read, not an alarm command.",
         "data": {
           "password": "Password",
-          "panel_code": "Panel code"
+          "panel_code": "Panel code",
+          "session_ended": "I confirmed the previous panel session has ended"
         }
       },
       "confirm_session": {
         "title": "Confirm the previous session ended",
-        "description": "ArmME will retry status automatically. To retry sooner, first check in the ArmME app that the previous session has ended. Confirmation starts a new status read and does not repeat a command.",
+        "description": "First verify that the previous ArmME session has ended. Enter a replacement panel code if needed, or leave it blank to keep the current code. Confirmation starts a status read without repeating a command.",
         "data": {
+          "panel_code": "Replacement panel code",
           "session_ended": "I confirmed the previous panel session has ended"
         }
       }
@@ -138,10 +140,10 @@
       "message": "The reported capabilities do not match the panel."
     },
     "session": {
-      "message": "Panel session unconfirmed. ArmME will retry status automatically after a pause. Check the panel before repeating any command."
+      "message": "Panel session unconfirmed. Verify that the previous session has ended, then use Reconfigure to resume polling. Check the panel before repeating a command."
     },
     "open_rejected": {
-      "message": "ArmME refused to open a panel session. Check the panel code and access permissions."
+      "message": "ArmME refused to open a panel session. Check your access permissions and use Reconfigure to enter the correct panel code."
     },
     "unavailable": {
       "message": "The panel is unavailable. Wait for a successful status update."

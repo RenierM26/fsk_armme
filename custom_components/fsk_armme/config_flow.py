@@ -22,6 +22,7 @@ from .const import (
     CONF_DEVICE_ID,
     CONF_DEVICE_NAME,
     CONF_DEVICE_SERIAL,
+    CONF_OPEN_REJECTED,
     CONF_PANEL_CODE,
     CONF_PARTITION,
     CONF_SESSION_ENDED,
@@ -32,6 +33,7 @@ from .const import (
     DOMAIN,
     MIN_UPDATE_INTERVAL,
 )
+from .session_recovery import require_credentials
 
 _SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 _PARTITION = probatio.All(probatio.Coerce(int), probatio.Range(min=1))
@@ -45,6 +47,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     _username = ""
     _password = ""
     _recovery_guard: object = None
+    _rejected_guard: object = None
     _devices: dict[str, DeviceSummary]
 
     async def _discover(self, username: str, password: str) -> str | None:
@@ -148,33 +151,51 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         entry = self._get_reconfigure_entry()
-        if guard := entry.data.get(CONF_SESSION_UNCONFIRMED):
-            self._recovery_guard = guard
-            return await self.async_step_confirm_session()
+        if user_input is None:
+            self._recovery_guard = entry.data.get(CONF_SESSION_UNCONFIRMED)
+            self._rejected_guard = entry.data.get(CONF_OPEN_REJECTED)
+            if self._recovery_guard and not require_credentials(entry):
+                return await self.async_step_confirm_session()
         return await self._credentials(entry, "reconfigure", user_input)
+
+    @callback
+    def _reconfigure(self, entry: ConfigEntry, updates: dict[str, str]) -> ConfigFlowResult:
+        """Apply credentials and confirmation together, never to a newer incident."""
+        if (
+            entry.data.get(CONF_SESSION_UNCONFIRMED) != self._recovery_guard
+            or entry.data.get(CONF_OPEN_REJECTED) != self._rejected_guard
+        ):
+            return self.async_abort(reason="session_changed")
+        data = {**entry.data, **updates}
+        data.pop(CONF_SESSION_UNCONFIRMED, None)
+        data.pop(CONF_OPEN_REJECTED, None)
+        return self.async_update_reload_and_abort(entry, data=data)
 
     async def async_step_confirm_session(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """A manual confirmation may shorten only the wait that the user saw."""
+        """Allow an optional code change for a recent failure without a rejection."""
         entry = self._get_reconfigure_entry()
-        if (
-            not self._recovery_guard
-            or entry.data.get(CONF_SESSION_UNCONFIRMED) != self._recovery_guard
-        ):
+        if not self._recovery_guard or require_credentials(entry):
             return self.async_abort(reason="session_changed")
-        if user_input is not None and user_input.get(CONF_SESSION_ENDED) is True:
-            data = dict(entry.data)
-            data.pop(CONF_SESSION_UNCONFIRMED, None)
-            return self.async_update_reload_and_abort(entry, data=data)
+        errors = {}
+        if user_input is not None:
+            code = user_input.get(CONF_PANEL_CODE)
+            if user_input.get(CONF_SESSION_ENDED) is not True:
+                errors[CONF_SESSION_ENDED] = "confirmation_required"
+            elif code and not valid_panel_code(code):
+                errors[CONF_PANEL_CODE] = "invalid_code"
+            else:
+                return self._reconfigure(entry, {CONF_PANEL_CODE: code} if code else {})
         return self.async_show_form(
             step_id="confirm_session",
             data_schema=probatio.Schema(
                 {
+                    probatio.Optional(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
                     probatio.Required(CONF_SESSION_ENDED, default=False): bool,
                 }
             ),
-            errors={CONF_SESSION_ENDED: "confirmation_required"} if user_input is not None else {},
+            errors=errors,
         )
 
     async def _credentials(
@@ -182,29 +203,32 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Do not prefill secrets or switch the existing entry to another panel."""
         errors = {}
+        fields: dict[Any, Any] = {
+            probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
+            probatio.Required(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
+        }
+        if self._recovery_guard:
+            fields[probatio.Required(CONF_SESSION_ENDED, default=False)] = bool
         if user_input is not None:
             password = user_input[CONF_PASSWORD]
             code = user_input[CONF_PANEL_CODE]
-            if not valid_panel_code(code):
+            if self._recovery_guard and user_input.get(CONF_SESSION_ENDED) is not True:
+                errors[CONF_SESSION_ENDED] = "confirmation_required"
+            elif not valid_panel_code(code):
                 errors[CONF_PANEL_CODE] = "invalid_code"
             elif error := await self._discover(entry.data[CONF_USERNAME], password):
                 errors["base"] = error
             elif not any(matches_entry(d, entry.data) for d in self._devices.values()):
                 errors["base"] = "device_missing"
             else:
-                return self.async_update_reload_and_abort(
-                    entry, data_updates={CONF_PASSWORD: password, CONF_PANEL_CODE: code}
-                )
+                updates = {CONF_PASSWORD: password, CONF_PANEL_CODE: code}
+                if step == "reconfigure":
+                    return self._reconfigure(entry, updates)
+                # Reauthentication alone never confirms an uncertain session.
+                return self.async_update_reload_and_abort(entry, data_updates=updates)
 
         return self.async_show_form(
-            step_id=step,
-            data_schema=probatio.Schema(
-                {
-                    probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
-                    probatio.Required(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
-                }
-            ),
-            errors=errors,
+            step_id=step, data_schema=probatio.Schema(fields), errors=errors
         )
 
     @staticmethod

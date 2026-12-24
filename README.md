@@ -88,19 +88,22 @@ Short-lived changes between polls may not be observed.
   once and checks the resulting state before confirming it. If an action is
   **unconfirmed**, check the panel or the ArmME app before trying again.
   An exit delay can outlast the confirmation window.
-- If ArmME cannot confirm a session opened or closed, controls stay
-  unavailable. After **five minutes** Home Assistant automatically retries
-  a status read, including during initial setup. It signs in again, verifies
-  panel identity and starts one new Open → read → Close transaction. It
-  never replays an alarm command or resends the previous Close.
-- Repeated session failures extend the wait to 10, 20 and then 30 minutes.
-  Reloads and restarts preserve the deadline. The delay is a precaution,
-  not proof that an old session has expired: ArmME does not expose that
-  information through the SDK. A complete read and confirmed Close restore
-  service. Credential or panel-code rejections still need attention.
-- To retry sooner, first verify in ArmME that the previous session has
-  ended, then use **Settings → Devices & services → ArmME → Reconfigure**.
-  Otherwise, leave automatic recovery to run.
+- A failed or cancelled poll makes entities unavailable. If the SDK
+  confirmed cleanup, normal polling can recover automatically. Home Assistant
+  never repeats a command or resends an earlier Close.
+- If Open or Close is **unconfirmed**, the integration will not open a new
+  session, even after a reload or restart. ArmME provides no way to verify
+  expiry from elapsed time. After five minutes a runtime failure appears as
+  a setup error in Home Assistant; this does not contact the panel.
+- Verify independently that the previous session has ended. Then go to
+  **Settings → Devices & services → ArmME → Reconfigure**. Confirm the
+  session ended and correct the panel code if needed. If you cannot verify
+  that the session ended, leave it blocked. A reload or account
+  reauthentication is not confirmation.
+- After a rejection, an older build's pending retry, or a prolonged outage,
+  Reconfigure asks for your password and panel code. A rejected Open stops
+  automatic attempts; check the code and permissions before resubmitting.
+  Service resumes only after a fresh status read and confirmed Close.
 
 ## Troubleshooting
 

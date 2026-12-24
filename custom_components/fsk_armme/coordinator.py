@@ -40,14 +40,13 @@ from .const import (
     CONF_DEVICE_ID,
     CONF_PANEL_CODE,
     CONF_PARTITION,
-    CONF_SESSION_UNCONFIRMED,
     CONF_UPDATE_INTERVAL,
     DEFAULT_PARTITION,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MIN_UPDATE_INTERVAL,
 )
-from .session_recovery import confirm_session, defer_session
+from .session_recovery import blocked_reason, defer_session
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -122,54 +121,50 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
 
     async def _async_update_data(self) -> MonitoringSnapshot:
         """Let the SDK own open/read/close, including cancellation and optional COM."""
+        try:
+            return await self._read_snapshot()
+        except asyncio.CancelledError:
+            # Core re-raises cancellation without notifying entities, even when
+            # it sets last_update_success to False. Publish before that happens.
+            key = blocked_reason(self.entry) or "cannot_connect"
+            self.async_set_update_error(
+                HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
+            )
+            raise
+
+    async def _read_snapshot(self) -> MonitoringSnapshot:
+        """Check SDK cleanup only for the task that acquired the transaction."""
         async with self._transaction:
             if self._closing:
                 raise UpdateFailed("Entry unloading")
-            recovering = bool(self.entry.data.get(CONF_SESSION_UNCONFIRMED))
-            if recovering and self.entry.state is not ConfigEntryState.SETUP_IN_PROGRESS:
-                # Only a new setup can perform the delayed status probe.
-                raise UpdateFailedUnreachable(translation_domain=DOMAIN, translation_key="session")
+            if reason := blocked_reason(self.entry):
+                raise UpdateFailedUnreachable(translation_domain=DOMAIN, translation_key=reason)
             try:
-                snapshot = await self.client.read_snapshot(
+                return await self.client.read_snapshot(
                     self.device, self.entry.data[CONF_PANEL_CODE], partition=self.partition
                 )
             except asyncio.CancelledError:
-                # A cancelled read still waits for the SDK's cleanup outcome.
                 if self.client.panel_session_pending(self.device.device_id):
                     defer_session(self.hass, self.entry)
-                    self.async_set_update_error(
-                        HomeAssistantError(translation_domain=DOMAIN, translation_key="session")
-                    )
                 raise
             except ArmMEAuthError:
                 raise ConfigEntryAuthFailed(
                     translation_domain=DOMAIN, translation_key="auth"
                 ) from None
-            except PanelSessionError:
-                defer_session(self.hass, self.entry)
+            except (PanelSessionError, CommandRejectedError) as err:
+                # Only Open can be explicitly rejected during a snapshot.
+                rejected = isinstance(err, CommandRejectedError)
+                defer_session(self.hass, self.entry, rejected=rejected)
+                key = "open_rejected" if rejected else "session"
                 if self.entry.state is ConfigEntryState.SETUP_IN_PROGRESS:
-                    # The per-entry timer owns this retry instead of Core's short backoff.
-                    raise ConfigEntryError(
-                        translation_domain=DOMAIN, translation_key="session"
-                    ) from None
+                    raise ConfigEntryError(translation_domain=DOMAIN, translation_key=key) from None
                 raise UpdateFailedUnreachable(
-                    translation_domain=DOMAIN, translation_key="session"
-                ) from None
-            except CommandRejectedError:
-                raise ConfigEntryError(
-                    translation_domain=DOMAIN, translation_key="open_rejected"
+                    translation_domain=DOMAIN, translation_key=key
                 ) from None
             except ArmMERequestError:
-                if recovering:
-                    defer_session(self.hass, self.entry)
-                    raise ConfigEntryError(
-                        translation_domain=DOMAIN, translation_key="session"
-                    ) from None
                 raise UpdateFailed(
                     translation_domain=DOMAIN, translation_key="cannot_connect"
                 ) from None
-            confirm_session(self.hass, self.entry)
-            return snapshot
 
     def partition_status(self, number: int) -> PartitionStatus | None:
         """Never substitute the first partition for a missing row."""
@@ -226,11 +221,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     async def _command(self) -> AsyncIterator[None]:
         """Translate failures without logging provider messages or retrying a write."""
         async with self._transaction:
-            if (
-                self._closing
-                or not self.last_update_success
-                or self.entry.data.get(CONF_SESSION_UNCONFIRMED)
-            ):
+            if self._closing or not self.last_update_success or blocked_reason(self.entry):
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="unavailable")
             try:
                 yield

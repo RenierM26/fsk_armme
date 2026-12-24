@@ -1,18 +1,20 @@
 """Home Assistant integration for ArmME alarm systems."""
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import config_validation as cv
 
 from .const import DOMAIN, PLATFORMS
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
-from .session_recovery import check_session
+from .session_recovery import blocked_reason
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> bool:
     """Authenticate and obtain a complete first snapshot before adding entities."""
-    check_session(hass, entry)
+    if reason := blocked_reason(entry):
+        raise ConfigEntryError(translation_domain=DOMAIN, translation_key=reason)
     coordinator = ArmmeDataUpdateCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
