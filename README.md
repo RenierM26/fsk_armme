@@ -25,9 +25,17 @@ AC fault. Do not automatically retry an unconfirmed action.
 
 ## Installation and upgrades
 
-Home Assistant installs [pyfskelec 0.3.2](https://pypi.org/project/pyfskelec/0.3.2/)
-with async support. If you used a PR preview, update the entire component and
-restart Home Assistant. No manual SDK reinstall is needed.
+> **PR preview:** This branch temporarily pins the checksummed source of
+> [pyfskelec #28](https://github.com/RenierM26/pyfskelec/pull/28). The PyPI
+> 0.3.2 release cannot report a refused Open during cancellation. Update the
+> entire component and restart Home Assistant so Core installs the pinned SDK.
+> For a manually managed dev environment with the 0.3.2 async dependencies
+> already installed, run the following from the repository root before
+> restarting. Plain pip can skip a same-version replacement.
+>
+> ```bash
+> python -m pip install --force-reinstall --no-deps "$(grep '^pyfskelec' requirements-test.txt)"
+> ```
 
 1. In **Settings → Marketplace**, add `https://github.com/RenierM26/fsk_armme`
    as a custom integration repository. Install **ArmME** and restart Home Assistant.
@@ -95,9 +103,11 @@ Short-lived changes between polls may not be observed.
   Reconfigure asks for your password and panel code. A rejected Open stops
   automatic attempts with the saved code, including when opening a session
   for an alarm or bypass command. A rejected action or a different one-off
-  code does not invalidate the saved code. Check the code and permissions
-  before resubmitting. Service resumes only after a fresh status read and
-  confirmed Close.
+  code does not invalidate the saved code. This also applies when a request
+  is cancelled. An old code's refusal cannot block a replacement code, but
+  changing the code never clears an uncertain session. Check the code and
+  permissions before resubmitting. Service resumes only after a fresh status
+  read and confirmed Close.
 
 ## Troubleshooting
 

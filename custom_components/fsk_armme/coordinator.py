@@ -133,6 +133,23 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             )
             raise
 
+    @callback
+    def _record_open_rejection(self, pin: str) -> bool:
+        """Do not block a replacement PIN or mistake a one-off PIN for the saved one."""
+        if pin != self.entry.data[CONF_PANEL_CODE]:
+            return False
+        defer_session(self.hass, self.entry, rejected=True)
+        return True
+
+    @callback
+    def _record_cancellation(self, pin: str, err: asyncio.CancelledError) -> None:
+        """Check the settled transaction before letting the next operation proceed."""
+        if self.client.panel_session_pending(self.device.device_id):
+            # A pending session belongs to the device, regardless of PIN changes.
+            defer_session(self.hass, self.entry)
+        elif isinstance(err.__cause__, PanelOpenRejectedError):
+            self._record_open_rejection(pin)
+
     async def _read_snapshot(self) -> MonitoringSnapshot:
         """Check SDK cleanup only for the task that acquired the transaction."""
         async with self._transaction:
@@ -140,22 +157,23 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise UpdateFailed("Entry unloading")
             if reason := blocked_reason(self.entry):
                 raise UpdateFailedUnreachable(translation_domain=DOMAIN, translation_key=reason)
+            pin = self.entry.data[CONF_PANEL_CODE]
             try:
-                return await self.client.read_snapshot(
-                    self.device, self.entry.data[CONF_PANEL_CODE], partition=self.partition
-                )
-            except asyncio.CancelledError:
-                if self.client.panel_session_pending(self.device.device_id):
-                    defer_session(self.hass, self.entry)
+                return await self.client.read_snapshot(self.device, pin, partition=self.partition)
+            except asyncio.CancelledError as err:
+                self._record_cancellation(pin, err)
                 raise
             except ArmMEAuthError:
                 raise ConfigEntryAuthFailed(
                     translation_domain=DOMAIN, translation_key="auth"
                 ) from None
             except (PanelSessionError, PanelOpenRejectedError) as err:
-                rejected = isinstance(err, PanelOpenRejectedError)
-                defer_session(self.hass, self.entry, rejected=rejected)
-                key = "open_rejected" if rejected else "session"
+                if isinstance(err, PanelOpenRejectedError):
+                    self._record_open_rejection(pin)
+                    key = "open_rejected"
+                else:
+                    defer_session(self.hass, self.entry)
+                    key = "session"
                 if self.entry.state is ConfigEntryState.SETUP_IN_PROGRESS:
                     raise ConfigEntryError(translation_domain=DOMAIN, translation_key=key) from None
                 raise UpdateFailedUnreachable(
@@ -225,13 +243,10 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="unavailable")
             try:
                 yield
-            except asyncio.CancelledError:
-                # The SDK settles any in-flight POST, but a cancelled write might
-                # still have reached the panel. Only a later read can confirm it.
-                key = "unconfirmed"
-                if self.client.panel_session_pending(self.device.device_id):
-                    defer_session(self.hass, self.entry)
-                    key = "session"
+            except asyncio.CancelledError as err:
+                # A cancelled write may still have reached the panel.
+                self._record_cancellation(pin, err)
+                key = blocked_reason(self.entry) or "unconfirmed"
                 self.async_set_update_error(
                     HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
                 )
@@ -242,10 +257,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 self.async_set_update_error(error)
                 raise error from None
             except PanelOpenRejectedError:
-                # A bad one-off service code says nothing about the saved code.
-                # Compare with the current value in case reconfiguration raced Open.
-                if pin == self.entry.data[CONF_PANEL_CODE]:
-                    defer_session(self.hass, self.entry, rejected=True)
+                if self._record_open_rejection(pin):
                     error = HomeAssistantError(
                         translation_domain=DOMAIN, translation_key="open_rejected"
                     )
