@@ -1,0 +1,36 @@
+"""Allowlisted support data: no credentials, addresses, names or alarm activity."""
+
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+
+from .const import COMMUNICATOR_INTERVAL
+from .coordinator import ArmmeConfigEntry
+
+
+async def async_get_config_entry_diagnostics(
+    hass: HomeAssistant, entry: ArmmeConfigEntry
+) -> dict[str, Any]:
+    """Report support and connectivity, never the raw entry or a panel snapshot."""
+    if entry.state is not ConfigEntryState.LOADED:
+        return {"entry_state": entry.state.value}
+    coordinator = entry.runtime_data
+    capability = coordinator.capability
+    return {
+        "last_update_success": coordinator.last_update_success,
+        "poll_seconds": coordinator.update_interval.total_seconds()
+        if coordinator.update_interval
+        else None,
+        "communicator_seconds": COMMUNICATOR_INTERVAL.total_seconds(),
+        "capabilities": {
+            "partitions": capability.partitions,
+            "zones": capability.zones,
+            "stay_profiles": capability.stay_arms,
+            "away": capability.away_arm,
+            "stay": capability.stay_arm,
+            "sleep": capability.sleep_arm,
+            "disarm": capability.disarm,
+            "zone_bypass": capability.zone_bypass,
+        },
+    }

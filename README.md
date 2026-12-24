@@ -1,69 +1,93 @@
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
+# ArmME for Home Assistant
+
+[![Integration tests](https://github.com/RenierM26/fsk_armme/actions/workflows/tests.yaml/badge.svg)](https://github.com/RenierM26/fsk_armme/actions/workflows/tests.yaml)
 [![Donate](https://img.shields.io/badge/donate-Coffee-yellow.svg)](https://www.buymeacoffee.com/renierm)
-# ArmME Home Assistant Integration
 
-Monitor and control your ArmME (MiFalcon) alarm panel directly from Home Assistant. This custom integration wraps the latest `pyfskelec` API client to surface partitions, zones, COM diagnostics, and bypass controls as native entities.
+Monitor and control an ArmME (MiFalcon) alarm panel in Home Assistant using
+[pyfskelec](https://pypi.org/project/pyfskelec/0.3.0/). This unofficial
+integration uses the ArmME cloud over HTTPS. It does not require an MQTT broker.
 
-## Features
+**Supported version:** latest stable Home Assistant Core, currently **2026.12.3**.
+Earlier Core versions are not supported. Use an enabled panel that supports the
+ArmME HTTPS API. MQTT-only devices are not supported.
 
-- Config flow with credential validation, device discovery, and options flow
-- Alarm control panel entity for each ArmME partition with away/stay/disarm actions
-- Zone sensors, SIM signal strength, COM firmware/voltage diagnostics
-- Per-zone bypass switches and partition AC failure binary sensors
-- Cloud polling via the unofficial ArmME mobile API (pyfskelec)
+## Installation and upgrades
 
-## Installation
+1. In **Settings → Marketplace**, add `https://github.com/RenierM26/fsk_armme`
+   as a custom integration repository. Install **ArmME** and restart Home Assistant.
+   For a manual installation, copy the entire `custom_components/fsk_armme`
+   directory into `config/custom_components/` and restart.
+2. For a new panel, open **Settings → Devices & services → Add integration**,
+   choose **ArmME**, and sign in with your ArmME account.
+3. Select the panel, enter its numeric panel code (including any leading zeroes)
+   and choose the partition whose zones you want to monitor. The first poll
+   checks panel access. Configure each panel only once.
 
-### HACS (recommended)
+**Already using ArmME?** Keep the existing config entry. The update retains the
+device identifier, entity unique IDs, partition option and polling interval.
+Do not remove and re-add the panel. Under **Configure**, changing the selected
+partition changes which zones the existing zone entities and bypass switches
+refer to. Review any automations using them before changing partitions.
 
-1. In Home Assistant, open **HACS → Integrations → ⋮ → Custom repositories**
-2. Add `https://github.com/RenierM26/fsk_armme` as a **Integration**
-3. Search for **ArmME** in HACS and install
-4. Restart Home Assistant
+## What the entities show
 
-### Manual
+- **Alarm panels** — one per reported partition. Away maps to Armed away, all
+  stay profiles map to Armed home, and sleep maps to Armed night. The
+  `active_stay_profiles` attribute identifies active profiles. Exit delay
+  appears as Arming. Conflicting or incomplete mode reports and failed arming
+  show Unknown, not Disarmed. A missing partition is Unavailable.
+- **Zones** — activity sensors and, where supported, bypass switches for the
+  selected partition. Missing rows are unavailable, not inactive.
+- **Diagnostics** — partition AC failure plus battery failure, arming failure,
+  reset required, not ready, zone tamper and low battery when reported.
+  The communicator provides voltage and firmware; SIM readings come from the
+  panel connection.
 
-1. Copy the `custom_components/fsk_armme` directory into your Home Assistant `config/custom_components` folder
-2. Restart Home Assistant
+The default poll interval is 30 seconds (minimum 15). Each refresh uses one
+managed panel session. A successful communicator reading is reused for up to
+five minutes; a failed refresh makes those diagnostics unavailable without
+discarding fresh alarm and zone data. This is polling, not an event history.
+Short-lived changes between polls may not be observed.
 
-## Configuration
+## Controls and safety
 
-1. Navigate to **Settings → Devices & Services → Add Integration**
-2. Search for **ArmME** and follow the setup wizard
-   - Enter your ArmME credentials
-   - Pick the panel to manage and provide the panel code
-3. (Optional) Adjust polling interval or partition via the integration options menu
-
-## Entities Provided
-
-- `alarm_control_panel.*` — one per partition (away/stay/disarm)
-- `switch.*_bypass` — toggle bypass state per zone
-- `binary_sensor.*_ac_failure` — partition AC failure indicator
-- `binary_sensor.zone_*` — live zone activity
-- `sensor.*` — COM voltage, firmware, SIM signal metrics
+- The integration checks panel capabilities and partition access. Home uses
+  stay profile 1. Night uses sleep, when supported. The SDK checks support and
+  current state again before writing. It skips an already satisfied request.
+- If no action code is supplied, the integration uses the configured panel
+  code. Bypass switches use that stored code too. Restrict access to these
+  entities and protect your Home Assistant configuration and backups.
+- An acknowledgement alone is not success. The SDK sends a command at most
+  once and checks the resulting state before confirming it. If an action is
+  **unconfirmed**, check the panel or the ArmME app before trying again.
+  An exit delay can outlast the confirmation window.
+- If opening or closing a session cannot be confirmed, check the panel in the
+  app and wait for the session to clear before reloading the integration.
 
 ## Troubleshooting
 
-- Enable debug logging for the underlying client by adding to `configuration.yaml`:
-  ```yaml
-  logger:
-    default: info
-    logs:
-      custom_components.fsk_armme: debug
-      pyfskelec: debug
-  ```
-- Reauthenticate if prompted via the integration's **Reconfigure** flow
-- For issues, open a ticket on the GitHub repository with debug logs
+Use **Reconfigure** to change the password or panel code. When prompted to
+reauthenticate, use the same ArmME account. Neither flow switches an existing
+entry to a different panel. If panel access is refused, check the code,
+selected partition and permissions in ArmME.
 
-## Contributing
+For [bug reports](https://github.com/RenierM26/fsk_armme/issues), include the
+Core version, symptom and integration diagnostics. Review any logs before
+sharing. Do not post raw requests, account details, codes or alarm activity.
 
-Pull requests, feature suggestions, and bug reports are welcome. Please run `ruff` and `mypy` before submitting changes:
+## Development
+
+Use Python 3.14 in a clean virtual environment. Tests use Home Assistant's
+config flows, registries, coordinator and services with a local ArmME simulator.
+No cloud credentials or physical alarm are required.
+
 ```bash
+python -m pip install -r requirements-test.txt
+python -m pip check
 ruff check .
-mypy config/custom_components/fsk_armme
+ruff format --check .
+python -m mypy custom_components/fsk_armme
+python -m pytest -q --cov=custom_components.fsk_armme --cov-report=term-missing
 ```
 
-## License
-
-Released under the GPL-3.0 license. See [LICENSE](LICENSE) for details.
-
+Licensed under [GPL-3.0](LICENSE).

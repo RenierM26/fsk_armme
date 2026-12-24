@@ -1,7 +1,5 @@
 """Constants for the ArmME integration."""
 
-from __future__ import annotations
-
 from datetime import timedelta
 
 from homeassistant.const import Platform
@@ -18,6 +16,7 @@ CONF_PARTITION = "partition"
 DEFAULT_PARTITION = 1
 DEFAULT_UPDATE_INTERVAL = timedelta(seconds=30)
 MIN_UPDATE_INTERVAL = timedelta(seconds=15)
+COMMUNICATOR_INTERVAL = timedelta(minutes=5)
 
 PLATFORMS: list[Platform] = [
     Platform.ALARM_CONTROL_PANEL,

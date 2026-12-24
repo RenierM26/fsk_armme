@@ -1,167 +1,85 @@
-"""Binary sensors for the ArmME integration."""
+"""ArmME zone activity and reported panel faults."""
 
-from __future__ import annotations
+from collections.abc import Callable, Iterator
+from functools import partial
 
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
-from typing import cast
-
-from homeassistant.components.binary_sensor import (
-    BinarySensorDeviceClass,
-    BinarySensorEntity,
-    BinarySensorEntityDescription,
-)
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import ArmmeApi, ArmmeSystemState, ArmmeZoneState
-from .const import DOMAIN
-from .coordinator import ArmmeDataUpdateCoordinator
-from .entity import ArmmeEntity
+from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
+from .entity import ArmmeEntity, async_discover_rows, partition_name, zone_name
 
+PARALLEL_UPDATES = 0
 
-@dataclass(frozen=True, kw_only=True)
-class ArmmeBinarySensorEntityDescription(BinarySensorEntityDescription):
-    """Describe an ArmME binary sensor."""
-
-    value_extractor: Callable[[ArmmeSystemState, int], bool | None]
-    unique_id_suffix: Callable[[int], str]
-
-
-ZONE_SENSOR_DESCRIPTION = ArmmeBinarySensorEntityDescription(
-    key="zone",
-    unique_id_suffix=lambda index: f"zone-{index}",
-    value_extractor=lambda state, index: (
-        state.zones[index - 1].is_active
-        if 0 <= index - 1 < len(state.zones)
-        else None
-    ),
+# Only add optional diagnostics when the panel actually reports the field.
+_PARTITION_FAULTS = (
+    "ac_fail",
+    "battery_failure",
+    "arm_failed",
+    "reset_required",
+    "not_ready_status",
 )
-
-PARTITION_AC_FAIL_DESCRIPTION = ArmmeBinarySensorEntityDescription(
-    key="partition-ac-fail",
-    translation_key="partition_ac_fail",
-    device_class=BinarySensorDeviceClass.PROBLEM,
-    entity_category=EntityCategory.DIAGNOSTIC,
-    unique_id_suffix=lambda index: f"partition-{index}-ac-fail",
-    value_extractor=lambda state, index: (
-        state.partitions[index - 1].ac_fail
-        if 0 <= index - 1 < len(state.partitions)
-        else None
-    ),
-)
+_ZONE_FAULTS = ("battery_low", "tamper")
 
 
 async def async_setup_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    hass: HomeAssistant, entry: ArmmeConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up ArmME binary sensors from a config entry."""
-    data = hass.data[DOMAIN][entry.entry_id]
-    coordinator: ArmmeDataUpdateCoordinator = data["coordinator"]
-    api: ArmmeApi = data["api"]
+    """Discover diagnostics without treating an omitted flag as false."""
+    coordinator = entry.runtime_data
 
-    entities: list[BinarySensorEntity] = []
-    entities.extend(_build_zone_sensors(coordinator, api))
-    entities.extend(_build_partition_sensors(coordinator, api))
+    def discover() -> Iterator[tuple[str, Callable[[], ArmmeEntity]]]:
+        for kind, rows, fields in (
+            ("partition", coordinator.data.partitions, _PARTITION_FAULTS),
+            ("zone", coordinator.data.zones, ("is_active", *_ZONE_FAULTS)),
+        ):
+            for number, row in enumerate(rows, 1):
+                for field in fields:
+                    if getattr(row, field) is not None:
+                        suffix = f"{kind}-{number}"
+                        if field != "is_active":
+                            suffix += "-" + field.replace("_", "-")
+                        yield (
+                            suffix,
+                            partial(ArmmeBinarySensor, coordinator, suffix, kind, number, field),
+                        )
 
-    async_add_entities(entities)
-
-
-def _build_zone_sensors(
-    coordinator: ArmmeDataUpdateCoordinator,
-    api: ArmmeApi,
-) -> Iterable[BinarySensorEntity]:
-    zone_states = list(coordinator.data.zones) if coordinator.data else []
-    if not zone_states:
-        zone_states = _fallback_zones(api)
-    return [
-        ArmmeBinarySensor(
-            coordinator=coordinator,
-            api=api,
-            description=ZONE_SENSOR_DESCRIPTION,
-            index=zone.number,
-            display_name=zone.name,
-        )
-        for zone in zone_states
-    ]
-
-
-def _fallback_zones(api: ArmmeApi) -> list[ArmmeZoneState]:
-    zone_names = api.properties.names.zone_names or {}
-    fallback_zones: list[ArmmeZoneState] = []
-    for key, value in zone_names.items():
-        try:
-            index = int(key)
-        except (TypeError, ValueError):
-            continue
-        fallback_zones.append(
-            ArmmeZoneState(
-                number=index,
-                name=value or f"Zone {index}",
-                is_active=False,
-                bypassed=False,
-            )
-        )
-    return sorted(fallback_zones, key=lambda zone: zone.number)
-
-
-def _build_partition_sensors(
-    coordinator: ArmmeDataUpdateCoordinator,
-    api: ArmmeApi,
-) -> Iterable[BinarySensorEntity]:
-    if not coordinator.data or not coordinator.data.partitions:
-        return []
-
-    partition_names = api.properties.names.partition_names or {}
-    return [
-        ArmmeBinarySensor(
-            coordinator=coordinator,
-            api=api,
-            description=PARTITION_AC_FAIL_DESCRIPTION,
-            index=index,
-            display_name=(
-                f"{partition_names.get(str(index), f'Partition {index}')} AC failure"
-            ),
-        )
-        for index in range(1, len(coordinator.data.partitions) + 1)
-    ]
+    async_discover_rows(coordinator, async_add_entities, discover)
 
 
 class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):
-    """Generic ArmME binary sensor driven by entity descriptions."""
-
-    _attr_has_entity_name = True
+    """Read a single status flag, scoped to its partition or zone."""
 
     def __init__(
         self,
-        *,
         coordinator: ArmmeDataUpdateCoordinator,
-        api: ArmmeApi,
-        description: ArmmeBinarySensorEntityDescription,
-        index: int,
-        display_name: str | None,
+        suffix: str,
+        kind: str,
+        number: int,
+        field: str,
     ) -> None:
-        """Initialise the binary sensor."""
-        super().__init__(
-            coordinator,
-            api,
-            unique_id_suffix=description.unique_id_suffix(index),
-            name=display_name,
-            translation_key=description.translation_key,
-        )
-        self.entity_description: ArmmeBinarySensorEntityDescription = description
-        self._index = index
-        if display_name is None and description.translation_key is None:
-            # Default placeholder when no translation or explicit name provided.
-            self._attr_name = description.key
+        is_zone = kind == "zone"
+        label = zone_name(coordinator, number) if is_zone else partition_name(coordinator, number)
+        super().__init__(coordinator, suffix, name=label if field == "is_active" else None)
+        self._row = coordinator.zone_status if is_zone else coordinator.partition_status
+        self._number = number
+        self._field = field
+        if field != "is_active":
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+            self._attr_translation_key = field
+            self._attr_translation_placeholders = {"name": label}
+            self._attr_device_class = {
+                "battery_low": BinarySensorDeviceClass.BATTERY,
+                "tamper": BinarySensorDeviceClass.TAMPER,
+            }.get(field, BinarySensorDeviceClass.PROBLEM)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.is_on is not None
+
     @property
     def is_on(self) -> bool | None:
-        """Return the binary sensor value."""
-        data = cast(ArmmeSystemState | None, getattr(self.coordinator, "data", None))
-        if data is None:
-            return None
-        return self.entity_description.value_extractor(data, self._index)
+        row = self._row(self._number)
+        return getattr(row, self._field) if row is not None else None

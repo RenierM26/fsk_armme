@@ -1,10 +1,8 @@
-"""Diagnostic sensors for the ArmME integration."""
+"""ArmME communicator diagnostics and per-poll SIM signal readings."""
 
-from __future__ import annotations
-
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, cast
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -12,158 +10,93 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfElectricPotential
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from pyfskelec.async_client import MonitoringSnapshot
 
-from .api import ArmmeApi, ArmmeSystemState
-from .const import DOMAIN
-from .coordinator import ArmmeDataUpdateCoordinator
+from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .entity import ArmmeEntity
 
-
-async def async_setup_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
-) -> None:
-    """Set up ArmME sensors for a config entry."""
-    data = hass.data[DOMAIN][entry.entry_id]
-    coordinator: ArmmeDataUpdateCoordinator = data["coordinator"]
-    api: ArmmeApi = data["api"]
-
-    entities: list[SensorEntity] = [
-        ArmmeSensor(coordinator=coordinator, api=api, description=description)
-        for description in SENSOR_DESCRIPTIONS
-    ]
-
-    async_add_entities(entities)
+PARALLEL_UPDATES = 0
 
 
 @dataclass(frozen=True, kw_only=True)
-class ArmmeSensorEntityDescription(SensorEntityDescription):
-    """Describe ArmME sensor metadata and extraction logic."""
+class ArmmeSensorDescription(SensorEntityDescription):
+    """Project a diagnostic from a single snapshot."""
 
-    value_extractor: Callable[[ArmmeSystemState], Any | None]
-    converter: Callable[[Any | None], Any | None] | None = None
-    requires_value: bool = False
-
-
-def _parse_voltage(raw: Any) -> float | None:
-    """Try to normalise a voltage string into a float value."""
-    if raw is None:
-        return None
-    if isinstance(raw, (int, float)):
-        return float(raw)
-    if not isinstance(raw, str):
-        return None
-    cleaned = raw.strip().rstrip("Vv")
-    try:
-        return float(cleaned)
-    except (TypeError, ValueError):
-        return None
+    value: Callable[[MonitoringSnapshot], float | str | None]
+    entity_category: EntityCategory = EntityCategory.DIAGNOSTIC
 
 
-def _normalize_signal(raw: Any) -> float | None:
-    """Convert a reported signal strength into a float percentage."""
-    if raw is None:
-        return None
-    if isinstance(raw, (int, float)):
-        return float(raw)
+def _voltage(raw: object) -> float | None:
+    """Accept numbers and strings such as '13.5 V', never non-finite values."""
     if isinstance(raw, str):
-        trimmed = raw.strip().rstrip("%")
-        try:
-            return float(trimmed)
-        except (TypeError, ValueError):
-            return None
-    return None
+        raw = raw.strip().removesuffix("V").removesuffix("v")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        return None
+    try:
+        voltage = float(raw)
+    except OverflowError, ValueError:
+        return None
+    return voltage if math.isfinite(voltage) else None
 
 
-SENSOR_DESCRIPTIONS: tuple[ArmmeSensorEntityDescription, ...] = (
-    ArmmeSensorEntityDescription(
+SENSORS = (
+    ArmmeSensorDescription(
         key="system_voltage",
         translation_key="system_voltage",
         device_class=SensorDeviceClass.VOLTAGE,
         native_unit_of_measurement=UnitOfElectricPotential.VOLT,
         state_class=SensorStateClass.MEASUREMENT,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        value_extractor=lambda state: (
-            state.com_status.system_voltage if state.com_status else None
+        value=lambda data: (
+            _voltage(data.communicator.system_voltage) if data.communicator else None
         ),
-        converter=_parse_voltage,
-        requires_value=True,
     ),
-    ArmmeSensorEntityDescription(
+    ArmmeSensorDescription(
         key="com_version",
         translation_key="com_version",
-        entity_category=EntityCategory.DIAGNOSTIC,
-        value_extractor=lambda state: (
-            state.com_status.version_number if state.com_status else None
-        ),
+        value=lambda data: data.communicator.version_number if data.communicator else None,
     ),
-    ArmmeSensorEntityDescription(
+    ArmmeSensorDescription(
         key="signal_sim1",
         translation_key="signal_sim1",
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        value_extractor=lambda state: state.signal_sim1,
-        converter=_normalize_signal,
+        value=lambda data: data.signal_sim1,
     ),
-    ArmmeSensorEntityDescription(
+    ArmmeSensorDescription(
         key="signal_sim2",
         translation_key="signal_sim2",
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
-        entity_category=EntityCategory.DIAGNOSTIC,
-        value_extractor=lambda state: state.signal_sim2,
-        converter=_normalize_signal,
+        value=lambda data: data.signal_sim2,
     ),
 )
 
 
-class ArmmeSensor(ArmmeEntity, SensorEntity):
-    """Generic ArmME sensor entity using an entity description."""
+async def async_setup_entry(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, async_add_entities: AddEntitiesCallback
+) -> None:
+    """Retain all four v1 diagnostic IDs even if a value is temporarily absent."""
+    async_add_entities(ArmmeSensor(entry.runtime_data, description) for description in SENSORS)
 
-    _attr_has_entity_name = True
+
+class ArmmeSensor(ArmmeEntity, SensorEntity):
+    """Represent missing optional telemetry as unavailable, not zero."""
+
+    entity_description: ArmmeSensorDescription
 
     def __init__(
-        self,
-        *,
-        coordinator: ArmmeDataUpdateCoordinator,
-        api: ArmmeApi,
-        description: ArmmeSensorEntityDescription,
+        self, coordinator: ArmmeDataUpdateCoordinator, description: ArmmeSensorDescription
     ) -> None:
-        """Initialise the sensor wrapper."""
-        super().__init__(
-            coordinator,
-            api,
-            unique_id_suffix=description.key,
-            translation_key=description.translation_key,
-        )
-        self.entity_description: ArmmeSensorEntityDescription = description
-
-    def _raw_value(self) -> Any | None:
-        data = cast(ArmmeSystemState | None, getattr(self.coordinator, "data", None))
-        if data is None:
-            return None
-        return self.entity_description.value_extractor(data)
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
 
     @property
     def available(self) -> bool:
-        """Return availability based on coordinator status and data presence."""
-        if not super().available:
-            return False
-        if self.entity_description.requires_value and self._raw_value() is None:
-            return False
-        return True
+        return super().available and self.native_value is not None
 
     @property
-    def native_value(self) -> Any | None:
-        """Return the sensor's native value using the configured converter."""
-        raw = self._raw_value()
-        converter = self.entity_description.converter
-        if converter is not None:
-            return converter(raw)
-        return raw
+    def native_value(self) -> float | str | None:
+        return self.entity_description.value(self.coordinator.data)

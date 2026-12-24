@@ -1,0 +1,22 @@
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.14"
+check_untyped_defs = true
+explicit_package_bases = true
+warn_unused_ignores = true
+
+# Version 0.3.0 ships annotated sources but no py.typed marker.
+[[tool.mypy.overrides]]
+module = "pyfskelec.*"
+follow_untyped_imports = true

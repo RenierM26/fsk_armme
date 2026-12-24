@@ -1,19 +1,23 @@
-"""Config flow for the ArmME integration."""
-
-from __future__ import annotations
+"""Configure one ArmME panel per entry, retaining the v1 schema."""
 
 from collections.abc import Mapping
 from typing import Any
 
-from pyfskelec.client import ArmMEClient
-from pyfskelec.exceptions import ArmMEAuthError, ArmMERequestError
-from pyfskelec.models import DeviceSummary
-import voluptuous as vol
-
-from homeassistant import config_entries
-from homeassistant.config_entries import ConfigEntry, ConfigFlowResult, OptionsFlow
+import probatio
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigEntryState,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+    OptionsFlowWithReload,
+)
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
+from homeassistant.core import callback
+from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
+from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary
 
+from .api import create_client, eligible, matches_entry, valid_panel_code
 from .const import (
     CONF_DEVICE_ID,
     CONF_DEVICE_NAME,
@@ -27,258 +31,194 @@ from .const import (
     MIN_UPDATE_INTERVAL,
 )
 
+_SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+_PARTITION = probatio.All(probatio.Coerce(int), probatio.Range(min=1))
+_DEFAULT_SECONDS = int(DEFAULT_UPDATE_INTERVAL.total_seconds())
 
-def _default_update_interval_seconds() -> int:
-    """Return the default polling interval expressed in seconds."""
-    return int(DEFAULT_UPDATE_INTERVAL.total_seconds())
 
-
-class ArmmeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for ArmME."""
+class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
+    """Discover devices without opening the panel during a running entry's reconfiguration."""
 
     VERSION = 1
+    _username = ""
+    _password = ""
+    _devices: dict[str, DeviceSummary]
 
-    def __init__(self) -> None:
-        """Initialise flow state."""
-        self._client: ArmMEClient | None = None
-        self._devices: list[DeviceSummary] = []
-        self._username: str | None = None
-        self._password: str | None = None
-        self._reauth_entry: ConfigEntry | None = None
+    async def _discover(self, username: str, password: str) -> str | None:
+        """Check the account and keep only eligible devices, never a session."""
+        client = create_client(self.hass)
+        try:
+            await client.login_password(username, password)
+            devices = await client.list_devices()
+        except ArmMEAuthError:
+            return "invalid_auth"
+        except ArmMERequestError:
+            return "cannot_connect"
+        self._devices = {str(d.device_id): d for d in devices if eligible(d)}
+        return None
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Handle the initial step where the user enters credentials."""
-        errors: dict[str, str] = {}
-
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors = {}
         if user_input is not None:
             self._username = user_input[CONF_USERNAME]
-            self._password = user_input[CONF_PASSWORD]
-            try:
-                self._client, self._devices = await self._async_login_and_list_devices(
-                    self._username, self._password
-                )
-            except ArmMEAuthError:
-                errors["base"] = "invalid_auth"
-            except ArmMERequestError:
-                errors["base"] = "cannot_connect"
+            password = user_input[CONF_PASSWORD]
+            if error := await self._discover(self._username, password):
+                errors["base"] = error
+            elif not self._devices:
+                errors["base"] = "no_devices"
             else:
-                if not self._devices:
-                    errors["base"] = "no_devices"
-                else:
-                    return await self.async_step_device()
+                self._password = password
+                return await self.async_step_device()
 
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_USERNAME, default=self._username or ""): str,
-                vol.Required(CONF_PASSWORD, default=""): str,
-            }
-        )
         return self.async_show_form(
             step_id="user",
-            data_schema=schema,
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required(CONF_USERNAME, default=self._username): str,
+                    probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
+                }
+            ),
             errors=errors,
         )
 
-    async def async_step_device(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Select the target device and collect the panel code."""
-        assert self._username and self._password
-
-        errors: dict[str, str] = {}
-        device_choices: dict[str, str] = {}
-        for idx, device in enumerate(self._devices, start=1):
-            label = device.name or device.serial_no or f"Device {idx}"
-            device_choices[str(device.device_id)] = label
-        default_device_id = next(iter(device_choices)) if device_choices else None
-
+    async def async_step_device(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Use the original serial-or-ID identity, even on legacy panels."""
+        errors = {}
+        choices = {
+            key: device.name or device.serial_no or f"Device {key}"
+            for key, device in self._devices.items()
+        }
+        selected = next(iter(choices))
+        partition = DEFAULT_PARTITION
         if user_input is not None:
-            device_id = int(user_input[CONF_DEVICE_ID])
-            panel_code = user_input[CONF_PANEL_CODE]
+            selected = user_input[CONF_DEVICE_ID]
             partition = int(user_input.get(CONF_PARTITION, DEFAULT_PARTITION))
-
-            selected_device = next(
-                (item for item in self._devices if item.device_id == device_id),
-                None,
-            )
-            if selected_device is None:
+            device = self._devices.get(selected)
+            if device is None:
                 errors["base"] = "device_missing"
+            elif not valid_panel_code(user_input[CONF_PANEL_CODE]):
+                errors[CONF_PANEL_CODE] = "invalid_code"
             else:
-                unique_id = selected_device.serial_no or str(selected_device.device_id)
-                await self.async_set_unique_id(unique_id)
+                await self.async_set_unique_id(device.serial_no or str(device.device_id))
                 self._abort_if_unique_id_configured()
-
-                data = {
-                    CONF_USERNAME: self._username,
-                    CONF_PASSWORD: self._password,
-                    CONF_PANEL_CODE: panel_code,
-                    CONF_DEVICE_ID: selected_device.device_id,
-                    CONF_DEVICE_SERIAL: selected_device.serial_no,
-                    CONF_DEVICE_NAME: selected_device.name,
-                    CONF_PARTITION: partition,
-                }
-                options = {
-                    CONF_PARTITION: partition,
-                    CONF_UPDATE_INTERVAL: _default_update_interval_seconds(),
-                }
-                if self._client:
-                    # Close the temporary session.
-                    self._client.s.close()
-                    self._client = None
-                title = (
-                    selected_device.name
-                    or selected_device.serial_no
-                    or self._username
-                    or "ArmME"
+                # A panel originally registered without a serial may now report one.
+                if any(
+                    int(entry.data[CONF_DEVICE_ID]) == device.device_id
+                    for entry in self._async_current_entries()
+                ):
+                    return self.async_abort(reason="already_configured")
+                return self.async_create_entry(
+                    title=choices[selected],
+                    data={
+                        CONF_USERNAME: self._username,
+                        CONF_PASSWORD: self._password,
+                        CONF_PANEL_CODE: user_input[CONF_PANEL_CODE],
+                        CONF_DEVICE_ID: device.device_id,
+                        CONF_DEVICE_SERIAL: device.serial_no,
+                        CONF_DEVICE_NAME: device.name,
+                        CONF_PARTITION: partition,
+                    },
+                    options={CONF_PARTITION: partition, CONF_UPDATE_INTERVAL: _DEFAULT_SECONDS},
                 )
-                return self.async_create_entry(title=title, data=data, options=options)
 
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_DEVICE_ID, default=default_device_id): vol.In(
-                    device_choices
-                ),
-                vol.Required(CONF_PANEL_CODE): str,
-                vol.Optional(
-                    CONF_PARTITION,
-                    default=DEFAULT_PARTITION,
-                ): vol.All(vol.Coerce(int), vol.Range(min=1)),
-            }
-        )
         return self.async_show_form(
             step_id="device",
-            data_schema=schema,
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required(CONF_DEVICE_ID, default=selected): probatio.In(choices),
+                    probatio.Required(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
+                    probatio.Optional(CONF_PARTITION, default=partition): _PARTITION,
+                }
+            ),
             errors=errors,
         )
 
-    async def async_step_reauth(
-        self, entry_data: Mapping[str, Any]
-    ) -> ConfigFlowResult:
-        """Handle re-authentication when credentials fail."""
-        entry_id = self.context.get("entry_id")
-        if entry_id:
-            self._reauth_entry = self.hass.config_entries.async_get_entry(entry_id)
-        if self._reauth_entry is None:
-            return self.async_abort(reason="unknown")
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Collect a fresh password/panel code and update the entry."""
-        assert self._reauth_entry is not None
-        errors: dict[str, str] = {}
+        return await self._credentials(self._get_reauth_entry(), "reauth_confirm", user_input)
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._credentials(self._get_reconfigure_entry(), "reconfigure", user_input)
+
+    async def _credentials(
+        self, entry: ConfigEntry, step: str, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        """Do not prefill secrets or switch the existing entry to another panel."""
+        errors = {}
         if user_input is not None:
             password = user_input[CONF_PASSWORD]
-            panel_code = user_input[CONF_PANEL_CODE]
-            username = self._reauth_entry.data[CONF_USERNAME]
-
-            try:
-                client, _ = await self._async_login_and_list_devices(username, password)
-            except ArmMEAuthError:
-                errors["base"] = "invalid_auth"
-            except ArmMERequestError:
-                errors["base"] = "cannot_connect"
+            code = user_input[CONF_PANEL_CODE]
+            if not valid_panel_code(code):
+                errors[CONF_PANEL_CODE] = "invalid_code"
+            elif error := await self._discover(entry.data[CONF_USERNAME], password):
+                errors["base"] = error
+            elif not any(matches_entry(d, entry.data) for d in self._devices.values()):
+                errors["base"] = "device_missing"
             else:
-                client.s.close()
-                new_data = dict(self._reauth_entry.data)
-                new_data[CONF_PASSWORD] = password
-                new_data[CONF_PANEL_CODE] = panel_code
                 return self.async_update_reload_and_abort(
-                    self._reauth_entry, data=new_data
+                    entry, data_updates={CONF_PASSWORD: password, CONF_PANEL_CODE: code}
                 )
 
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_PASSWORD): str,
-                vol.Required(
-                    CONF_PANEL_CODE,
-                    default=self._reauth_entry.data.get(CONF_PANEL_CODE, ""),
-                ): str,
-            }
-        )
         return self.async_show_form(
-            step_id="reauth_confirm",
-            data_schema=schema,
+            step_id=step,
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
+                    probatio.Required(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
+                }
+            ),
             errors=errors,
         )
 
-    async def _async_login_and_list_devices(
-        self, username: str, password: str
-    ) -> tuple[ArmMEClient, list[DeviceSummary]]:
-        """Login in an executor and return the authenticated client + devices."""
-
-        def _login() -> tuple[ArmMEClient, list[DeviceSummary]]:
-            client = ArmMEClient()
-            client.login_password(username, password)
-            devices = client.list_devices()
-            return client, devices
-
-        return await self.hass.async_add_executor_job(_login)
-
     @staticmethod
-    def async_get_options_flow(
-        config_entry: ConfigEntry,
-    ) -> OptionsFlow:
-        """Return the options flow handler."""
-        return ArmmeOptionsFlow(config_entry)
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return ArmmeOptionsFlow()
 
 
-class ArmmeOptionsFlow(config_entries.OptionsFlow):
-    """Handle options for the ArmME integration."""
+class ArmmeOptionsFlow(OptionsFlowWithReload):
+    """Use HA's single reload path when options actually change."""
 
-    def __init__(self, entry: ConfigEntry) -> None:
-        """Initialise the options flow."""
-        self._entry = entry
-
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Manage the options form."""
-        errors: dict[str, str] = {}
-
-        current_partition = int(
-            self._entry.options.get(
-                CONF_PARTITION,
-                self._entry.data.get(CONF_PARTITION, DEFAULT_PARTITION),
-            )
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        entry = self.config_entry
+        partition = entry.options.get(
+            CONF_PARTITION, entry.data.get(CONF_PARTITION, DEFAULT_PARTITION)
         )
-        current_interval = int(
-            self._entry.options.get(
-                CONF_UPDATE_INTERVAL, _default_update_interval_seconds()
-            )
-        )
-
-        min_seconds = int(MIN_UPDATE_INTERVAL.total_seconds())
-
+        seconds = entry.options.get(CONF_UPDATE_INTERVAL, _DEFAULT_SECONDS)
+        errors = {}
         if user_input is not None:
             partition = int(user_input[CONF_PARTITION])
-            interval = int(user_input[CONF_UPDATE_INTERVAL])
-            if interval < min_seconds:
-                errors["base"] = "interval_too_short"
+            seconds = int(user_input[CONF_UPDATE_INTERVAL])
+            if seconds < MIN_UPDATE_INTERVAL.total_seconds():
+                errors[CONF_UPDATE_INTERVAL] = "interval_too_short"
+            elif (
+                entry.state is ConfigEntryState.LOADED
+                and (limit := entry.runtime_data.capability.partitions)
+                and partition > limit
+            ):
+                errors[CONF_PARTITION] = "invalid_partition"
             else:
-                options = {
-                    CONF_PARTITION: partition,
-                    CONF_UPDATE_INTERVAL: interval,
-                }
-                return self.async_create_entry(title="", data=options)
-
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_PARTITION, default=current_partition): vol.All(
-                    vol.Coerce(int), vol.Range(min=1)
-                ),
-                vol.Required(
-                    CONF_UPDATE_INTERVAL,
-                    default=current_interval,
-                ): vol.All(vol.Coerce(int)),
-            }
-        )
+                return self.async_create_entry(
+                    title="",
+                    data={
+                        **entry.options,
+                        CONF_PARTITION: partition,
+                        CONF_UPDATE_INTERVAL: seconds,
+                    },
+                )
         return self.async_show_form(
             step_id="init",
-            data_schema=schema,
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required(CONF_PARTITION, default=partition): _PARTITION,
+                    probatio.Required(CONF_UPDATE_INTERVAL, default=seconds): probatio.Coerce(int),
+                }
+            ),
             errors=errors,
         )
