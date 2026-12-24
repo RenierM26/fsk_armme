@@ -4,11 +4,9 @@ If a problem could expose credentials, reveal alarm activity or allow
 unintended control of a panel, **do not describe it in a public issue,
 pull request or commit**.
 
-Check the [Security tab](https://github.com/RenierM26/fsk_armme/security)
-for **Report a vulnerability**. If that option is unavailable, ask the
-maintainer for a private contact using a [blank issue](https://github.com/RenierM26/fsk_armme/issues/new).
-Use a neutral title such as “Request for private contact” and include no
-details or attachments. Wait for a private channel before sharing the report.
+Use [GitHub's private vulnerability reporting form](https://github.com/RenierM26/fsk_armme/security/advisories/new)
+for this integration. You can also find it under **Security → Report a
+vulnerability** in this repository.
 
 In private, include the integration release or commit, Home Assistant Core
 version, expected behavior and impact. Prefer a synthetic example. Never
