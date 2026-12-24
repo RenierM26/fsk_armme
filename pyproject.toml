@@ -16,7 +16,7 @@ check_untyped_defs = true
 explicit_package_bases = true
 warn_unused_ignores = true
 
-# Version 0.3.0 ships annotated sources but no py.typed marker.
+# The SDK ships annotated sources but no py.typed marker.
 [[tool.mypy.overrides]]
 module = "pyfskelec.*"
 follow_untyped_imports = true
