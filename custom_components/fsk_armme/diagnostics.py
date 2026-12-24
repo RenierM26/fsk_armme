@@ -23,6 +23,15 @@ async def async_get_config_entry_diagnostics(
         if coordinator.update_interval
         else None,
         "communicator_seconds": COMMUNICATOR_INTERVAL.total_seconds(),
+        "bypass": {
+            "blocked_reason": coordinator.bypass_blocked_reason,
+            "reported_zones": len(coordinator.data.zones),
+            "controllable_zones": (
+                0
+                if coordinator.bypass_blocked_reason
+                else min(len(coordinator.data.zones), capability.zones)
+            ),
+        },
         "capabilities": {
             "partitions": capability.partitions,
             "zones": capability.zones,
@@ -32,5 +41,7 @@ async def async_get_config_entry_diagnostics(
             "sleep": capability.sleep_arm,
             "disarm": capability.disarm,
             "zone_bypass": capability.zone_bypass,
+            "zone_status": capability.zone_status,
+            "zone_partition_status": capability.zone_partition_status,
         },
     }

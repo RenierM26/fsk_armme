@@ -12,6 +12,8 @@ CONF_DEVICE_NAME = "device_name"
 CONF_DEVICE_SERIAL = "device_serial"
 CONF_UPDATE_INTERVAL = "update_interval"
 CONF_PARTITION = "partition"
+CONF_SESSION_UNCONFIRMED = "session_unconfirmed"
+CONF_SESSION_ENDED = "session_ended"
 
 DEFAULT_PARTITION = 1
 DEFAULT_UPDATE_INTERVAL = timedelta(seconds=30)

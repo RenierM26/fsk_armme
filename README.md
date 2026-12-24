@@ -4,12 +4,24 @@
 [![Donate](https://img.shields.io/badge/donate-Coffee-yellow.svg)](https://www.buymeacoffee.com/renierm)
 
 Monitor and control an ArmME (MiFalcon) alarm panel in Home Assistant using
-[pyfskelec](https://pypi.org/project/pyfskelec/0.3.0/). This unofficial
+[pyfskelec](https://pypi.org/project/pyfskelec/). This unofficial
 integration uses the ArmME cloud over HTTPS. It does not require an MQTT broker.
 
 **Supported version:** latest stable Home Assistant Core, currently **2026.12.3**.
 Earlier Core versions are not supported. Use an enabled panel that supports the
 ArmME HTTPS API. MQTT-only devices are not supported.
+
+## Breaking changes for existing installations
+
+The minimum Core version increases from **2025.10.0 to 2026.12.3**. Upgrade
+Core first or keep the previous ArmME release. The integration will not load
+on unsupported versions, so automations that depend on its entities may stop
+working.
+
+Check automations before upgrading. Match `disarmed` explicitly instead of
+assuming “not armed away” means safe. Other armed modes, `arming`, `unknown`
+and `unavailable` are distinct. A missing power reading is **not** a cleared
+AC fault. Do not automatically retry an unconfirmed action.
 
 ## Installation and upgrades
 
@@ -36,8 +48,10 @@ refer to. Review any automations using them before changing partitions.
   `active_stay_profiles` attribute identifies active profiles. Exit delay
   appears as Arming. Conflicting or incomplete mode reports and failed arming
   show Unknown, not Disarmed. A missing partition is Unavailable.
-- **Zones** — activity sensors and, where supported, bypass switches for the
-  selected partition. Missing rows are unavailable, not inactive.
+- **Zones** — an activity sensor and a bypass switch for each reported
+  zone of the selected partition. Missing rows are unavailable, not inactive.
+  A zone ID that contradicts its position invalidates the poll rather than
+  attributing its readings to another zone.
 - **Diagnostics** — partition AC failure plus battery failure, arming failure,
   reset required, not ready, zone tamper and low battery when reported.
   The communicator provides voltage and firmware; SIM readings come from the
@@ -61,10 +75,22 @@ Short-lived changes between polls may not be observed.
   once and checks the resulting state before confirming it. If an action is
   **unconfirmed**, check the panel or the ArmME app before trying again.
   An exit delay can outlast the confirmation window.
-- If opening or closing a session cannot be confirmed, check the panel in the
-  app and wait for the session to clear before reloading the integration.
+- If opening or closing a session cannot be confirmed, automatic reloads
+  and restarts will not open another session. Check the panel in ArmME and
+  wait until the previous session has ended. Then go to **Settings → Devices
+  & services → ArmME → Reconfigure** and confirm it has ended. This starts a
+  fresh read, not a repeat of the previous command. If unsure, leave it blocked.
 
 ## Troubleshooting
+
+**Bypass switches** are under **Configuration** on the device page. They
+keep their entity IDs even if write support is incomplete. If a switch is
+unavailable, check the selected partition and account permissions, then look
+at `bypass` in the integration diagnostics. The counts compare reported
+zones with controllable ones. The SDK requires both `ZoneBypass` and
+`ZoneStatus`, the zone count and an accessible HTTPS partition.
+`ZonePartitionStatus` alone does not confirm bypass support. After correcting
+permissions, reload the integration to refresh capabilities.
 
 Use **Reconfigure** to change the password or panel code. When prompted to
 reauthenticate, use the same ArmME account. Neither flow switches an existing
@@ -76,6 +102,11 @@ Core version, symptom and integration diagnostics. Review any logs before
 sharing. Do not post raw requests, account details, codes or alarm activity.
 
 ## Development
+
+For testing this PR before the SDK release, both the manifest and the test
+requirements pin the same [pyfskelec 0.3.1 candidate](https://github.com/RenierM26/pyfskelec/pull/24)
+by commit and archive checksum. Installation needs access to GitHub. Switch
+both pins to the released PyPI package before merging.
 
 Use Python 3.14 in a clean virtual environment. Tests use Home Assistant's
 config flows, registries, coordinator and services with a local ArmME simulator.

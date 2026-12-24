@@ -24,6 +24,8 @@ from .const import (
     CONF_DEVICE_SERIAL,
     CONF_PANEL_CODE,
     CONF_PARTITION,
+    CONF_SESSION_ENDED,
+    CONF_SESSION_UNCONFIRMED,
     CONF_UPDATE_INTERVAL,
     DEFAULT_PARTITION,
     DEFAULT_UPDATE_INTERVAL,
@@ -144,7 +146,29 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return await self._credentials(self._get_reconfigure_entry(), "reconfigure", user_input)
+        entry = self._get_reconfigure_entry()
+        if entry.data.get(CONF_SESSION_UNCONFIRMED):
+            return await self.async_step_confirm_session()
+        return await self._credentials(entry, "reconfigure", user_input)
+
+    async def async_step_confirm_session(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Only an explicit recovery confirmation allows a replacement session."""
+        entry = self._get_reconfigure_entry()
+        if user_input is not None and user_input.get(CONF_SESSION_ENDED) is True:
+            data = dict(entry.data)
+            data.pop(CONF_SESSION_UNCONFIRMED, None)
+            return self.async_update_reload_and_abort(entry, data=data)
+        return self.async_show_form(
+            step_id="confirm_session",
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required(CONF_SESSION_ENDED, default=False): bool,
+                }
+            ),
+            errors={CONF_SESSION_ENDED: "confirmation_required"} if user_input is not None else {},
+        )
 
     async def _credentials(
         self, entry: ConfigEntry, step: str, user_input: dict[str, Any] | None

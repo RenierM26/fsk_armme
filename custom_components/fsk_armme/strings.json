@@ -34,6 +34,13 @@
           "password": "Password",
           "panel_code": "Panel code"
         }
+      },
+      "confirm_session": {
+        "title": "Confirm the previous session ended",
+        "description": "ArmME could not confirm whether the panel connection closed. Check the panel in the ArmME app and wait for the previous session to end. Confirming starts a new status read; it does not repeat a command.",
+        "data": {
+          "session_ended": "I confirmed the previous panel session has ended"
+        }
       }
     },
     "error": {
@@ -41,7 +48,8 @@
       "cannot_connect": "Unable to connect to ArmME. Try again later.",
       "no_devices": "No enabled HTTPS panels were found for this account.",
       "device_missing": "The configured panel is missing, disabled or no longer matches this account.",
-      "invalid_code": "Enter the numeric panel code using digits 0–9."
+      "invalid_code": "Enter the numeric panel code using digits 0–9.",
+      "confirmation_required": "Check the previous session before continuing."
     },
     "abort": {
       "already_configured": "This panel is already configured.",
@@ -129,7 +137,7 @@
       "message": "The reported capabilities do not match the panel."
     },
     "session": {
-      "message": "ArmME could not confirm the panel session. Check the panel in the app before reloading the integration."
+      "message": "Panel session unconfirmed. Check the panel in the ArmME app, then use Reconfigure to confirm the session ended."
     },
     "open_rejected": {
       "message": "ArmME refused to open a panel session. Check the panel code and access permissions."

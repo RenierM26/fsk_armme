@@ -7,6 +7,7 @@ from homeassistant.components.binary_sensor import BinarySensorDeviceClass, Bina
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from pyfskelec import PartitionStatus
 
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .entity import ArmmeEntity, async_discover_rows, partition_name, zone_name
@@ -82,4 +83,13 @@ class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool | None:
         row = self._row(self._number)
-        return getattr(row, self._field) if row is not None else None
+        if row is None:
+            return None
+        # The SDK retains the legacy boolean even for an omitted AC flag.
+        if (
+            self._field == "ac_fail"
+            and isinstance(row, PartitionStatus)
+            and not row.ac_fail_reported
+        ):
+            return None
+        return getattr(row, self._field)

@@ -36,6 +36,7 @@ from .const import (
     CONF_DEVICE_ID,
     CONF_PANEL_CODE,
     CONF_PARTITION,
+    CONF_SESSION_UNCONFIRMED,
     CONF_UPDATE_INTERVAL,
     DEFAULT_PARTITION,
     DEFAULT_UPDATE_INTERVAL,
@@ -65,7 +66,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             config_entry=entry,
             name="ArmME",
             update_interval=max(MIN_UPDATE_INTERVAL, timedelta(seconds=int(seconds))),
-            always_update=False,
+            # Core takes its comparison snapshot before it waits on our lock.
+            # A command may publish a new state or availability in that window.
+            always_update=True,
         )
         self.entry = entry
         self.partition = int(
@@ -75,10 +78,30 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         # Extend the SDK transaction boundary through state publication and unload.
         self._transaction = asyncio.Lock()
         self._closing = False
+        self._last_published: tuple[bool, MonitoringSnapshot | None] | None = None
+
+    @callback
+    def async_update_listeners(self) -> None:
+        """Compare with what listeners actually saw, including command errors."""
+        current = (self.last_update_success, self.data)
+        if current == self._last_published:
+            return
+        self._last_published = current
+        super().async_update_listeners()
+
+    @callback
+    def _block_session(self) -> None:
+        """Record uncertainty before releasing the transaction to a waiting unload."""
+        if not self.entry.data.get(CONF_SESSION_UNCONFIRMED):
+            self.hass.config_entries.async_update_entry(
+                self.entry, data={**self.entry.data, CONF_SESSION_UNCONFIRMED: True}
+            )
 
     async def _async_setup(self) -> None:
         """Resolve identity and capabilities once, not on every poll."""
         data = self.entry.data
+        if data.get(CONF_SESSION_UNCONFIRMED):
+            raise ConfigEntryError(translation_domain=DOMAIN, translation_key="session")
         if not valid_panel_code(data[CONF_PANEL_CODE]):
             raise ConfigEntryAuthFailed(translation_domain=DOMAIN, translation_key="invalid_code")
         try:
@@ -111,12 +134,20 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 return await self.client.read_snapshot(
                     self.device, self.entry.data[CONF_PANEL_CODE], partition=self.partition
                 )
+            except asyncio.CancelledError:
+                # A cancelled read still waits for the SDK's cleanup outcome.
+                if self.client.panel_session_pending(self.device.device_id):
+                    self._block_session()
+                    self.async_set_update_error(
+                        HomeAssistantError(translation_domain=DOMAIN, translation_key="session")
+                    )
+                raise
             except ArmMEAuthError:
                 raise ConfigEntryAuthFailed(
                     translation_domain=DOMAIN, translation_key="auth"
                 ) from None
             except PanelSessionError:
-                # On first refresh, do not let HA retry with a fresh, unguarded client.
+                self._block_session()
                 raise ConfigEntryError(
                     translation_domain=DOMAIN, translation_key="session"
                 ) from None
@@ -155,15 +186,26 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             )
         )
 
+    @property
+    def bypass_blocked_reason(self) -> str | None:
+        """Explain capability and access checks without exposing a zone or panel name."""
+        if not self.can_control(self.partition):
+            return "partition_not_controllable"
+        if not self.capability.zone_bypass:
+            return "zone_bypass_not_advertised"
+        if not self.capability.zone_status:
+            return "zone_status_not_advertised"
+        if self.capability.zones < 1:
+            return "zone_count_missing"
+        if not self.last_update_success or not self.data.partition_available:
+            return "partition_unavailable"
+        if not self.data.zones:
+            return "no_zone_rows"
+        return None
+
     def can_bypass(self, zone: int) -> bool:
-        """Only expose switches for zones the SDK can verify."""
-        cap = self.capability
-        return (
-            self.can_control(self.partition)
-            and cap.zone_bypass
-            and cap.zone_status
-            and 1 <= zone <= cap.zones
-        )
+        """Registration is independent of permission to send a verified command."""
+        return self.bypass_blocked_reason is None and 1 <= zone <= self.capability.zones
 
     @asynccontextmanager
     async def _command(self) -> AsyncIterator[None]:
@@ -176,8 +218,12 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             except asyncio.CancelledError:
                 # The SDK settles any in-flight POST, but a cancelled write might
                 # still have reached the panel. Only a later read can confirm it.
+                key = "unconfirmed"
+                if self.client.panel_session_pending(self.device.device_id):
+                    self._block_session()
+                    key = "session"
                 self.async_set_update_error(
-                    HomeAssistantError(translation_domain=DOMAIN, translation_key="unconfirmed")
+                    HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
                 )
                 raise
             except ArmMEAuthError:
@@ -191,7 +237,10 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 ) from None
             except ArmMERequestError as err:
                 # A write may have reached the panel. Do not present old data as current.
-                key = "session" if isinstance(err, PanelSessionError) else "unconfirmed"
+                key = "unconfirmed"
+                if isinstance(err, PanelSessionError):
+                    self._block_session()
+                    key = "session"
                 error = HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
                 self.async_set_update_error(error)
                 raise error from None
@@ -199,9 +248,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     @callback
     def _publish_observation(self, snapshot: MonitoringSnapshot) -> None:
         """A confirmed row must not reset the full poll timer for unrelated rows."""
-        if snapshot != self.data:
-            self.data = snapshot
-            self.async_update_listeners()
+        self.data = snapshot
+        self.async_update_listeners()
 
     async def async_set_mode(self, number: int, mode: Mode, code: str | None) -> None:
         """Use the SDK's post-command observation, not an optimistic state."""
