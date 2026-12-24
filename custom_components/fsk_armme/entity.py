@@ -1,63 +1,74 @@
-"""Shared base entity helpers for the ArmME integration."""
+"""Stable registry identifiers and shared row discovery for ArmME."""
 
-from __future__ import annotations
+from collections.abc import Callable, Iterable
 
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .api import ArmmeApi
 from .const import DOMAIN
 from .coordinator import ArmmeDataUpdateCoordinator
 
 
-def _build_device_info(api: ArmmeApi) -> DeviceInfo:
-    """Return a DeviceInfo populated from the ArmME device metadata."""
-    device = api.device
-    props = api.properties
-    serial = device.serial_no or str(device.device_id)
-    sw_version = getattr(props, "version_panel", None) or getattr(
-        props, "version_com", None
-    )
-    return DeviceInfo(
-        identifiers={(DOMAIN, serial)},
-        manufacturer="ArmME",
-        name=device.name,
-        model=device.device_type_name,
-        sw_version=sw_version,
-    )
-
-
 class ArmmeEntity(CoordinatorEntity[ArmmeDataUpdateCoordinator]):
-    """Base entity for all ArmME platforms."""
+    """Keep v1 unique IDs and the single device shared by all platforms."""
 
     _attr_has_entity_name = True
 
     def __init__(
         self,
         coordinator: ArmmeDataUpdateCoordinator,
-        api: ArmmeApi,
+        suffix: str,
         *,
-        unique_id_suffix: str,
         name: str | None = None,
-        translation_key: str | None = None,
     ) -> None:
-        """Initialise the base entity."""
         super().__init__(coordinator)
-        self._api = api
-        self._serial = api.device.serial_no or str(api.device.device_id)
-        self._attr_unique_id = f"{self._serial}-{unique_id_suffix}"
-        self._attr_device_info = _build_device_info(api)
+        device = coordinator.device
+        serial = coordinator.entry.unique_id or device.serial_no or str(device.device_id)
+        self._attr_unique_id = f"{serial}-{suffix}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, serial)},
+            manufacturer="ArmME",
+            name=device.name or coordinator.entry.title,
+            model=device.device_type_name,
+            sw_version=device.version_panel or device.version_com,
+        )
         if name is not None:
             self._attr_name = name
-        if translation_key is not None:
-            self._attr_translation_key = translation_key
 
-    @property
-    def available(self) -> bool:
-        """Return availability based on the coordinator's last update status."""
-        return self.coordinator.last_update_success and super().available
 
-    @property
-    def api(self) -> ArmmeApi:
-        """Return the underlying API reference."""
-        return self._api
+def partition_name(coordinator: ArmmeDataUpdateCoordinator, number: int) -> str:
+    """Resolve a user label without confusing a missing name with a missing row."""
+    names = coordinator.properties.names.partition_names or {}
+    return names.get(str(number)) or f"Partition {number}"
+
+
+def zone_name(coordinator: ArmmeDataUpdateCoordinator, number: int) -> str:
+    """Use the same label for a zone and its controls."""
+    return coordinator.properties.names.zone_names.get(str(number)) or f"Zone {number}"
+
+
+@callback
+def async_discover_rows(
+    coordinator: ArmmeDataUpdateCoordinator,
+    async_add_entities: AddEntitiesCallback,
+    discover: Callable[[], Iterable[tuple[str, Callable[[], ArmmeEntity]]]],
+) -> None:
+    """Add rows once, including those missing from a partial first snapshot."""
+    known: set[str] = set()
+
+    @callback
+    def add_new() -> None:
+        if not coordinator.last_update_success:
+            return
+        entities = []
+        for key, factory in discover():
+            if key not in known:
+                known.add(key)
+                entities.append(factory())
+        if entities:
+            async_add_entities(entities)
+
+    add_new()
+    coordinator.entry.async_on_unload(coordinator.async_add_listener(add_new))

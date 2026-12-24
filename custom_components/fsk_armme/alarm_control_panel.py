@@ -1,13 +1,7 @@
-"""Alarm control panel platform for ArmME."""
+"""One alarm control panel per ArmME partition."""
 
-from __future__ import annotations
-
-from collections.abc import Awaitable, Callable
-import logging
-from typing import Any
-
-from pyfskelec.exceptions import ArmMEAuthError, ArmMERequestError
-from pyfskelec.models import PartitionStatus
+from collections.abc import Callable, Iterator
+from functools import partial
 
 from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelEntity,
@@ -15,157 +9,91 @@ from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelState,
     CodeFormat,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from pyfskelec import AlarmState
 
-from .api import ArmmeApi, ArmmeOperationError
-from .const import DOMAIN
-from .coordinator import ArmmeDataUpdateCoordinator
-from .entity import ArmmeEntity
+from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
+from .entity import ArmmeEntity, async_discover_rows, partition_name
 
-_LOGGER = logging.getLogger(__name__)
+PARALLEL_UPDATES = 1
+
+_STATES = {
+    AlarmState.DISARMED: AlarmControlPanelState.DISARMED,
+    AlarmState.ARMED_AWAY: AlarmControlPanelState.ARMED_AWAY,
+    AlarmState.ARMED_STAY: AlarmControlPanelState.ARMED_HOME,
+    AlarmState.ARMED_SLEEP: AlarmControlPanelState.ARMED_NIGHT,
+    AlarmState.ARMING: AlarmControlPanelState.ARMING,
+    AlarmState.TRIGGERED: AlarmControlPanelState.TRIGGERED,
+    AlarmState.UNKNOWN: None,
+    AlarmState.ARM_FAILED: None,
+}
 
 
 async def async_setup_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    hass: HomeAssistant, entry: ArmmeConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up ArmME alarm control panel entities from a config entry."""
-    data = hass.data[DOMAIN][entry.entry_id]
-    coordinator: ArmmeDataUpdateCoordinator = data["coordinator"]
-    api: ArmmeApi = data["api"]
+    """Discover reported partitions and keep a missing selection unavailable."""
+    coordinator = entry.runtime_data
 
-    partition_names = api.properties.names.partition_names or {}
-    if coordinator.data and coordinator.data.partitions:
-        partition_numbers = list(range(1, len(coordinator.data.partitions) + 1))
-    else:
-        partition_numbers = sorted(
-            {
-                int(key)
-                for key in partition_names
-                if isinstance(key, str) and key.isdigit()
-            }
-        )
-        if not partition_numbers:
-            partition_numbers = [coordinator.partition]
+    def discover() -> Iterator[tuple[str, Callable[[], ArmmeEntity]]]:
+        numbers = set(range(1, len(coordinator.data.partitions) + 1))
+        numbers.add(coordinator.partition)
+        for number in sorted(numbers):
+            yield str(number), partial(ArmmeAlarmControlPanel, coordinator, number)
 
-    entities: list[ArmmeAlarmControlPanel] = []
-    for number in partition_numbers:
-        name = partition_names.get(str(number), f"Partition {number}")
-        entities.append(
-            ArmmeAlarmControlPanel(
-                coordinator=coordinator,
-                api=api,
-                partition=number,
-                friendly_name=name,
-            )
-        )
-
-    async_add_entities(entities)
+    async_discover_rows(coordinator, async_add_entities, discover)
 
 
 class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
-    """Representation of an ArmME partition."""
+    """Expose supported HTTPS modes without guessing an incomplete status."""
 
-    _attr_has_entity_name = True
-    _attr_supported_features = (
-        AlarmControlPanelEntityFeature.ARM_HOME
-        | AlarmControlPanelEntityFeature.ARM_AWAY
-    )
     _attr_code_format = CodeFormat.NUMBER
     _attr_code_arm_required = False
 
-    def __init__(
-        self,
-        *,
-        coordinator: ArmmeDataUpdateCoordinator,
-        api: ArmmeApi,
-        partition: int,
-        friendly_name: str,
-    ) -> None:
-        """Initialise the alarm control panel entity."""
+    def __init__(self, coordinator: ArmmeDataUpdateCoordinator, number: int) -> None:
         super().__init__(
-            coordinator,
-            api,
-            unique_id_suffix=f"partition-{partition}",
-            name=friendly_name,
+            coordinator, f"partition-{number}", name=partition_name(coordinator, number)
         )
-        self._partition = partition
-        self._api = api
+        self._number = number
+        cap = coordinator.capability
+        features = AlarmControlPanelEntityFeature(0)
+        if coordinator.can_control(number) and cap.partition_all_status:
+            if cap.away_arm:
+                features |= AlarmControlPanelEntityFeature.ARM_AWAY
+            if cap.stay_arm and cap.stay_arms >= 1:
+                features |= AlarmControlPanelEntityFeature.ARM_HOME
+            if cap.sleep_arm:
+                features |= AlarmControlPanelEntityFeature.ARM_NIGHT
+        self._attr_supported_features = features
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.partition_status(self._number) is not None
 
     @property
     def alarm_state(self) -> AlarmControlPanelState | None:
-        """Return the current alarm state."""
-        status = self._partition_status()
+        status = self.coordinator.partition_status(self._number)
         if status is None:
             return None
-        if status.alarmed:
-            return AlarmControlPanelState.TRIGGERED
-        if status.away_armed:
-            return AlarmControlPanelState.ARMED_AWAY
-        if status.stay_armed1:
-            return AlarmControlPanelState.ARMED_HOME
-        return AlarmControlPanelState.DISARMED
+        return _STATES[status.alarm_state_for(self.coordinator.capability)]
 
-    def _partition_status(self) -> PartitionStatus | None:
-        """Return cached partition status."""
-        data = self.coordinator.data
-        if not data.partitions:
-            return None
-        index = self._partition - 1
-        if index < 0 or index >= len(data.partitions):
-            return None
-        return data.partitions[index]
-
-    def _resolve_code(self, code: str | None) -> str:
-        """Return a valid panel code from user input or stored fallback."""
-        if code:
-            return code
-        fallback = self._api.panel_code
-        if fallback:
-            return fallback
-        raise HomeAssistantError("A panel code is required for this operation.")
+    @property
+    def extra_state_attributes(self) -> dict[str, list[int]] | None:
+        """Retain the profile numbers when multiple stays map to Home."""
+        status = self.coordinator.partition_status(self._number)
+        if status is not None and status.active_stay_profiles:
+            return {"active_stay_profiles": sorted(status.active_stay_profiles)}
+        return None
 
     async def async_alarm_arm_home(self, code: str | None = None) -> None:
-        """Arm stay/home."""
-        await self._async_execute(
-            self._api.async_arm_stay,
-            partition=self._partition,
-            panel_code=self._resolve_code(code),
-        )
+        await self.coordinator.async_set_mode(self._number, "stay", code)
 
     async def async_alarm_arm_away(self, code: str | None = None) -> None:
-        """Arm away."""
-        await self._async_execute(
-            self._api.async_arm_away,
-            partition=self._partition,
-            panel_code=self._resolve_code(code),
-        )
+        await self.coordinator.async_set_mode(self._number, "away", code)
+
+    async def async_alarm_arm_night(self, code: str | None = None) -> None:
+        await self.coordinator.async_set_mode(self._number, "sleep", code)
 
     async def async_alarm_disarm(self, code: str | None = None) -> None:
-        """Disarm the partition."""
-        await self._async_execute(
-            self._api.async_disarm,
-            partition=self._partition,
-            panel_code=self._resolve_code(code),
-        )
-
-    async def _async_execute(
-        self,
-        command: Callable[..., Awaitable[None]],
-        **kwargs: Any,
-    ) -> None:
-        """Execute an ArmME command and refresh the coordinator."""
-        try:
-            await command(**kwargs)
-        except ArmMEAuthError as err:
-            raise HomeAssistantError("Authentication failed with ArmME API") from err
-        except ArmmeOperationError as err:
-            raise HomeAssistantError(err.result.message or str(err)) from err
-        except ArmMERequestError as err:
-            raise HomeAssistantError(str(err)) from err
-
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_set_mode(self._number, "disarm", code)

@@ -12,7 +12,7 @@
       },
       "device": {
         "title": "Select alarm panel",
-        "description": "Choose the panel to connect and provide its panel code.",
+        "description": "Select an enabled panel. Enter the numeric panel code, including any leading zeroes. The partition selects which zones to monitor.",
         "data": {
           "device_id": "Alarm panel",
           "panel_code": "Panel code",
@@ -26,16 +26,38 @@
           "password": "Password",
           "panel_code": "Panel code"
         }
+      },
+      "reconfigure": {
+        "title": "Update ArmME credentials",
+        "description": "Enter your account password and numeric panel code. If prompted, first verify that the previous panel session has ended. Saving starts a new status read, not an alarm command.",
+        "data": {
+          "password": "Password",
+          "panel_code": "Panel code",
+          "session_ended": "I confirmed the previous panel session has ended"
+        }
+      },
+      "confirm_session": {
+        "title": "Confirm the previous session ended",
+        "description": "First verify that the previous ArmME session has ended. Enter a replacement panel code if needed, or leave it blank to keep the current code. Confirmation starts a status read without repeating a command.",
+        "data": {
+          "panel_code": "Replacement panel code",
+          "session_ended": "I confirmed the previous panel session has ended"
+        }
       }
     },
     "error": {
       "invalid_auth": "Authentication failed. Check your email and password.",
       "cannot_connect": "Unable to connect to ArmME. Try again later.",
-      "no_devices": "No alarm panels were found on this account.",
-      "device_missing": "The selected alarm panel is no longer available."
+      "no_devices": "No enabled HTTPS panels were found for this account.",
+      "device_missing": "The configured panel is missing, disabled or no longer matches this account.",
+      "invalid_code": "Enter the numeric panel code using digits 0–9.",
+      "confirmation_required": "Check the previous session before continuing."
     },
     "abort": {
-      "unknown": "Unexpected error while setting up ArmME."
+      "session_changed": "The recovery status has changed. Check the integration before trying again.",
+      "already_configured": "This panel is already configured.",
+      "reauth_successful": "ArmME credentials updated.",
+      "reconfigure_successful": "ArmME configuration updated."
     }
   },
   "options": {
@@ -44,13 +66,14 @@
         "title": "ArmME options",
         "description": "Adjust polling behaviour for the integration.",
         "data": {
-          "partition": "Partition to monitor",
+          "partition": "Partition for zones and bypass switches",
           "update_interval": "Polling interval (seconds)"
         }
       }
     },
     "error": {
-      "interval_too_short": "The polling interval is too short. Choose a longer interval."
+      "interval_too_short": "Choose a polling interval of at least 15 seconds.",
+      "invalid_partition": "Select an existing partition."
     }
   },
   "entity": {
@@ -70,8 +93,66 @@
     },
     "switch": {
       "zone_bypass": {
-        "name": "Zone bypass"
+        "name": "{zone} bypass"
       }
+    },
+    "binary_sensor": {
+      "ac_fail": {
+        "name": "{name} AC failure"
+      },
+      "battery_failure": {
+        "name": "{name} battery failure"
+      },
+      "arm_failed": {
+        "name": "{name} arming failure"
+      },
+      "reset_required": {
+        "name": "{name} reset required"
+      },
+      "not_ready_status": {
+        "name": "{name} not ready"
+      },
+      "battery_low": {
+        "name": "{name} low battery"
+      },
+      "tamper": {
+        "name": "{name} tamper"
+      }
+    }
+  },
+  "exceptions": {
+    "auth": {
+      "message": "ArmME authentication failed. Reauthenticate the integration."
+    },
+    "invalid_code": {
+      "message": "Enter the numeric panel code using digits 0–9."
+    },
+    "invalid_partition": {
+      "message": "The configured partition does not exist. Check the integration options."
+    },
+    "device_missing": {
+      "message": "The configured panel is missing, disabled or no longer matches this account."
+    },
+    "cannot_connect": {
+      "message": "Unable to retrieve the current ArmME panel status."
+    },
+    "bad_capability": {
+      "message": "The reported capabilities do not match the panel."
+    },
+    "session": {
+      "message": "Panel session unconfirmed. Verify that the previous session has ended, then use Reconfigure to resume polling. Check the panel before repeating a command."
+    },
+    "open_rejected": {
+      "message": "ArmME refused to open a panel session. Check your access permissions and use Reconfigure to enter the correct panel code."
+    },
+    "unavailable": {
+      "message": "The panel is unavailable. Wait for a successful status update."
+    },
+    "rejected": {
+      "message": "The panel rejected this action or does not support it."
+    },
+    "unconfirmed": {
+      "message": "The result could not be confirmed. Check the panel state before sending another command."
     }
   }
 }

@@ -1,0 +1,171 @@
+"""Run real coordinator updates through the SDK and HA entity state machine."""
+
+import asyncio
+import json
+from collections import Counter
+from unittest.mock import Mock
+
+import pytest
+from homeassistant.helpers import entity_registry as er
+from pyfskelec import async_client
+
+from custom_components.fsk_armme.diagnostics import async_get_config_entry_diagnostics
+
+from .conftest import DISARMED
+
+GARAGE = "alarm_control_panel.test_panel_garage"
+VOLTAGE = "sensor.test_panel_system_voltage"
+ZONE = "binary_sensor.test_panel_front_door"
+
+
+async def test_request_budget_and_notifications(hass, entry, panel, monkeypatch):
+    """Notifications and traffic are separate; only COM skips a read."""
+    coordinator = entry.runtime_data
+    listener = Mock()
+    remove = coordinator.async_add_listener(listener)
+    now = async_client.monotonic()
+    monkeypatch.setattr(async_client, "monotonic", lambda: now)
+    panel.calls.clear()
+    now += 30
+    await coordinator.async_refresh()
+    assert panel.calls == Counter({"Open": 1, "Close": 1, "PartitionStatusAll": 1, "ZoneStatus": 1})
+    listener.assert_not_called()
+    panel.zones[0]["IsActive"] = False
+    now += 30
+    await coordinator.async_refresh()
+    assert panel.calls["ComStatus"] == 0
+    assert hass.states.get(ZONE).state == "off"
+    listener.assert_called_once()
+    now += 241
+    await coordinator.async_refresh()
+    assert panel.calls == Counter(
+        {"Open": 3, "Close": 3, "PartitionStatusAll": 3, "ZoneStatus": 3, "ComStatus": 1}
+    )
+    listener.assert_called_once()
+    remove()
+
+
+async def test_optional_telemetry_failure_and_recovery(hass, entry, panel, monkeypatch):
+    now = async_client.monotonic() + 301
+    monkeypatch.setattr(async_client, "monotonic", lambda: now)
+    panel.fail["ComStatus"] = (503, {})
+    panel.partitions[1]["AwayArmed"] = True
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(GARAGE).state == "armed_away"
+    assert hass.states.get(VOLTAGE).state == "unavailable"
+    assert hass.states.get("sensor.test_panel_communication_module_version").state == "unavailable"
+    assert hass.states.get("sensor.test_panel_sim_1_signal").state in {"70", "70.0"}
+    del panel.fail["ComStatus"]
+    panel.com["SystemVoltage"] = "14.3v"
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(VOLTAGE).state == "14.3"
+    assert panel.calls["ComStatus"] == 3
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ({"StayArmed1": True}, "armed_home"),
+        ({"StayArmed2": True}, "armed_home"),
+        ({"SleepArmed": True}, "armed_night"),
+        ({"SilentAlarmed": True}, "triggered"),
+        ({"BurglarAlarmed": True, "AwayArmed": True}, "triggered"),
+        ({"ExitDelay": True}, "arming"),
+        ({"ArmFail": True}, "unknown"),
+        ({"AwayArmed": True, "StayArmed1": True}, "unknown"),
+        ({"SleepArmed": None}, "unknown"),
+    ],
+)
+async def test_alarm_states(hass, entry, panel, flags, expected):
+    panel.partitions[1].update(flags)
+    await entry.runtime_data.async_refresh()
+    state = hass.states.get(GARAGE)
+    assert state.state == expected
+    if flags.get("StayArmed2"):
+        assert state.attributes["active_stay_profiles"] == [2]
+
+
+async def test_partial_then_restored(hass, entry, panel):
+    panel.partitions.pop()
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(GARAGE).state == "unavailable"
+    assert hass.states.get(ZONE).state == "unavailable"
+    assert hass.states.get("switch.test_panel_gate_bypass").state == "unavailable"
+    assert hass.states.get("alarm_control_panel.test_panel_house").state == "disarmed"
+    panel.partitions.append(dict(DISARMED, Partition=2))
+    del panel.partitions[1]["StayArmed2"]
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(GARAGE).state == "unknown"
+    assert hass.states.get(ZONE).state == "on"
+
+
+async def test_late_diagnostics(hass, entry, panel):
+    registry = er.async_get(hass)
+
+    def state(platform, suffix):
+        entity_id = registry.async_get_entity_id(platform, "fsk_armme", f"TEST-42-{suffix}")
+        return hass.states.get(entity_id).state if entity_id else None
+
+    assert state("binary_sensor", "zone-2-battery-low") is None
+    panel.partitions[1].update(
+        BattFail=True, ArmFail=False, ResetRequired=True, NotReadyStatus=True
+    )
+    panel.zones[1].update(BattLow=True, Tamper=False)
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert state("binary_sensor", "partition-2-battery-failure") == "on"
+    assert state("binary_sensor", "partition-2-arm-failed") == "off"
+    assert state("binary_sensor", "partition-2-reset-required") == "on"
+    assert state("binary_sensor", "partition-2-not-ready-status") == "on"
+    assert state("binary_sensor", "zone-2-battery-low") == "on"
+    assert state("binary_sensor", "zone-2-tamper") == "off"
+    del panel.zones[1]["BattLow"]
+    await entry.runtime_data.async_refresh()
+    assert state("binary_sensor", "zone-2-battery-low") == "unavailable"
+
+
+async def test_unknown_close_blocks_reopen(hass, entry, panel):
+    panel.fail["Close"] = (503, {})
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(GARAGE).state == "unavailable"
+    del panel.fail["Close"]
+    await entry.runtime_data.async_refresh()
+    assert panel.calls["Open"] == panel.calls["Close"] == 2
+    assert not entry.runtime_data.last_update_success
+
+
+@pytest.mark.parametrize("stage", ["Open", "Close"])
+async def test_cancellation_does_not_leak_session(hass, entry, panel, stage):
+    panel.pause = stage
+    async with asyncio.timeout(8):
+        poll = asyncio.create_task(entry.runtime_data.async_refresh())
+        await panel.started.wait()
+        poll.cancel()
+        await asyncio.sleep(0)
+        assert not poll.done()
+        panel.resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await poll
+        await entry.runtime_data.async_refresh()
+    assert panel.calls["Open"] == panel.calls["Close"] == 3
+    assert entry.runtime_data.last_update_success
+
+
+async def test_safe_diagnostics(hass, entry, panel):
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    assert diagnostics["poll_seconds"] == 30
+    assert diagnostics["capabilities"]["zones"] == 2
+    text = json.dumps(diagnostics)
+    for private in (
+        "TEST-42",
+        "test@example.invalid",
+        "example-password",
+        "001234",
+        "Garage",
+        "Front door",
+        "test-only",
+        "test-refresh",
+        "AwayArmed",
+        "Bypassed",
+    ):
+        assert private not in text

@@ -1,106 +1,59 @@
-"""Zone bypass switches for ArmME."""
+"""Verified single-zone bypass controls for the selected partition."""
 
-from __future__ import annotations
-
-from typing import Any, cast
+from collections.abc import Callable, Iterator
+from functools import partial
+from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import ArmmeApi, ArmmeSystemState
-from .const import DOMAIN
-from .coordinator import ArmmeDataUpdateCoordinator
-from .entity import ArmmeEntity
+from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
+from .entity import ArmmeEntity, async_discover_rows, zone_name
+
+PARALLEL_UPDATES = 1
 
 
 async def async_setup_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    hass: HomeAssistant, entry: ArmmeConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up ArmME zone bypass switches for a config entry."""
-    data = hass.data[DOMAIN][entry.entry_id]
-    coordinator: ArmmeDataUpdateCoordinator = data["coordinator"]
-    api: ArmmeApi = data["api"]
+    """Keep a stable switch for each reported zone, even with incomplete capabilities."""
+    coordinator = entry.runtime_data
 
-    entities: list[ArmmeZoneBypassSwitch] = []
-    if coordinator.data:
-        entities.extend(
-            ArmmeZoneBypassSwitch(
-                coordinator=coordinator,
-                api=api,
-                zone_number=zone.number,
-                friendly_name=zone.name,
-            )
-            for zone in coordinator.data.zones
-        )
-    async_add_entities(entities)
+    def discover() -> Iterator[tuple[str, Callable[[], ArmmeEntity]]]:
+        for number in range(1, len(coordinator.data.zones) + 1):
+            yield str(number), partial(ArmmeZoneBypassSwitch, coordinator, number)
+
+    async_discover_rows(coordinator, async_add_entities, discover)
 
 
 class ArmmeZoneBypassSwitch(ArmmeEntity, SwitchEntity):
-    """Switch allowing ArmME zones to be bypassed or restored."""
+    """Reflect the reported bypass flag rather than the requested value."""
 
-    _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "zone_bypass"
 
-    def __init__(
-        self,
-        *,
-        coordinator: ArmmeDataUpdateCoordinator,
-        api: ArmmeApi,
-        zone_number: int,
-        friendly_name: str,
-    ) -> None:
-        """Initialise the zone bypass switch."""
-        super().__init__(
-            coordinator,
-            api,
-            unique_id_suffix=f"zone-{zone_number}-bypass",
-            name=f"{friendly_name} bypass",
+    def __init__(self, coordinator: ArmmeDataUpdateCoordinator, number: int) -> None:
+        super().__init__(coordinator, f"zone-{number}-bypass")
+        self._number = number
+        self._attr_translation_placeholders = {"zone": zone_name(coordinator, number)}
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and self.coordinator.can_bypass(self._number)
+            and self.coordinator.zone_status(self._number) is not None
         )
-        self._zone_number = zone_number
-        self._attr_translation_key = "zone_bypass"
 
     @property
     def is_on(self) -> bool | None:
-        """Return True if the zone is currently bypassed."""
-        state = self._zone_state
-        if state is None:
-            return None
-        return state[2]
-
-    @property
-    def _zone_state(self) -> tuple[str, bool, bool] | None:
-        """Return the latest zone info as (name, active, bypassed)."""
-        data = cast(ArmmeSystemState | None, getattr(self.coordinator, "data", None))
-        if data is None:
-            return None
-        for zone in data.zones:
-            if zone.number == self._zone_number:
-                return (zone.name, zone.is_active, zone.bypassed)
-        return None
+        zone = self.coordinator.zone_status(self._number)
+        return zone.bypassed if zone else None
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Bypass the zone."""
-        await self.api.async_set_zone_bypass(
-            zone=self._zone_number,
-            partition=self.coordinator.partition,
-            bypass=True,
-            panel_code=self.api.panel_code,
-            session_id=self.coordinator.last_session_id,
-        )
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_set_bypass(self._number, True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """Remove bypass from the zone."""
-        await self.api.async_set_zone_bypass(
-            zone=self._zone_number,
-            partition=self.coordinator.partition,
-            bypass=False,
-            panel_code=self.api.panel_code,
-            session_id=self.coordinator.last_session_id,
-        )
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_set_bypass(self._number, False)
