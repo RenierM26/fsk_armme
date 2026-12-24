@@ -10,14 +10,14 @@ integration connects to the ArmME cloud over HTTPS using
 
 [![Open FSK ArmME in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=RenierM26&repository=fsk_armme&category=integration)
 
-**Installing from Marketplace?** The [published release](https://github.com/RenierM26/fsk_armme/releases/latest)
-**0.1.0.0** is listed as **Armme(Beta)**. After [installation](#installation-and-upgrades),
-follow the [0.1.0.0 configuration steps](https://github.com/RenierM26/fsk_armme/blob/0.1.0.0/README.md#configuration).
+**[Release 0.2.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.2.0)**
+requires **Home Assistant Core 2026.12.3 or later** and an enabled ArmME
+panel with HTTPS support. MQTT-only panels are not supported.
 
-**This page describes `main`**, including [unreleased changes](CHANGELOG.md#unreleased).
-Use Home Assistant Core **2026.12.3 or later** and an enabled ArmME panel
-with HTTPS support. MQTT-only panels are not supported. If installing from
-source, record the commit: `main` still has the same version number as 0.1.0.0.
+Upgrading from **Armme(Beta)**? Read the
+[breaking changes](#breaking-changes-for-existing-installations) first.
+If you are staying on **0.1.0.0**, use the
+[previous configuration guide](https://github.com/RenierM26/fsk_armme/blob/0.1.0.0/README.md#configuration).
 
 [Installation](#installation-and-upgrades) · [Screenshots](#device-preview) ·
 [Entities](#what-the-entities-show) · [Session recovery](#session-recovery) ·
@@ -44,16 +44,17 @@ Choose **one** installation method:
   `https://github.com/RenierM26/fsk_armme`. If prompted, connect GitHub and
   reopen the link. Add the repository as an **Integration**, install the
   release and restart Home Assistant.
-- **Manual:** Copy the entire
-  [`custom_components/fsk_armme`](custom_components/fsk_armme) directory
-  from the revision you chose into `config/custom_components/` and restart
-  Home Assistant. Don't mix files from different versions.
+- **Manual:** Download and extract the source archive from
+  [GitHub Releases](https://github.com/RenierM26/fsk_armme/releases).
+  Copy the entire [`custom_components/fsk_armme`](custom_components/fsk_armme)
+  directory into `config/custom_components/` and restart Home Assistant.
+  Don't mix files from different versions.
 
-On `main`, Home Assistant installs [pyfskelec 0.3.3](https://pypi.org/project/pyfskelec/0.3.3/)
+Home Assistant installs [pyfskelec 0.3.3](https://pypi.org/project/pyfskelec/0.3.3/)
 with async support. If you used a PR preview, update the entire component and
 restart Home Assistant. No manual SDK reinstall is needed.
 
-**Setting up `main`?** Go to **Settings → Devices & services → Add integration**.
+**New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
 and sign in with your ArmME account. Select the panel, enter its numeric
 panel code (including leading zeroes) and choose the partition whose zones
@@ -68,7 +69,7 @@ refer to. Review any automations using them before changing partitions.
 
 ## Device preview
 
-These screenshots show the `main` version with a **simulated panel**.
+These Home Assistant screenshots use a **simulated panel**.
 Select a partition under **Controls** to see its
 [available alarm modes](docs/images/partition-modes.png). Compare **Sensors**
 with **Configuration** to distinguish zone activity from bypass. Here the
