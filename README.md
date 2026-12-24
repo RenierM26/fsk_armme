@@ -25,20 +25,9 @@ AC fault. Do not automatically retry an unconfirmed action.
 
 ## Installation and upgrades
 
-> **PR preview:** This branch temporarily pins the checksummed source of
-> [pyfskelec #26](https://github.com/RenierM26/pyfskelec/pull/26) for
-> distinguishing refused sessions from rejected actions. It includes the
-> [panel-wide access fix](https://github.com/RenierM26/pyfskelec/pull/25).
-> Neither fix is in the PyPI 0.3.1 wheel.
-> Restart Home Assistant after updating the entire component so Core installs
-> the pinned requirement. If you manage dependencies manually, install the
-> exact SDK requirement from `requirements-test.txt` before restarting. Plain
-> pip may skip a same-version build; from this repository's root, in the
-> existing dev environment with the 0.3.1 async dependencies installed, use:
->
-> ```bash
-> python -m pip install --force-reinstall --no-deps "$(grep '^pyfskelec' requirements-test.txt)"
-> ```
+Home Assistant installs [pyfskelec 0.3.2](https://pypi.org/project/pyfskelec/0.3.2/)
+with async support. If you used a PR preview, update the entire component and
+restart Home Assistant. No manual SDK reinstall is needed.
 
 1. In **Settings → Marketplace**, add `https://github.com/RenierM26/fsk_armme`
    as a custom integration repository. Install **ArmME** and restart Home Assistant.
