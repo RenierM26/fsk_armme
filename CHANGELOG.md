@@ -7,6 +7,8 @@ These features are on `main`, not in the 0.1.0.0 download.
 
 ### Marketplace
 
+- Look for **FSK ArmME (MiFalcon)** in the Marketplace and **Add integration**.
+  The new name does not change existing entries, devices or entity IDs.
 - Classify ArmME under **Security & safety → Alarm systems**.
 
 ### Before upgrading

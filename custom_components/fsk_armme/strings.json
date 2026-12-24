@@ -1,9 +1,9 @@
 {
-  "title": "ArmME",
+  "title": "FSK ArmME (MiFalcon)",
   "config": {
     "step": {
       "user": {
-        "title": "ArmME",
+        "title": "FSK ArmME (MiFalcon)",
         "description": "Sign in with your ArmME account.",
         "data": {
           "username": "Email address",

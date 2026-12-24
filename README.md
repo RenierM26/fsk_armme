@@ -1,23 +1,27 @@
-# ArmME for Home Assistant
+# FSK ArmME (MiFalcon) for Home Assistant
 
 [![Integration tests](https://github.com/RenierM26/fsk_armme/actions/workflows/tests.yaml/badge.svg)](https://github.com/RenierM26/fsk_armme/actions/workflows/tests.yaml)
 [![Donate](https://img.shields.io/badge/donate-Coffee-yellow.svg)](https://www.buymeacoffee.com/renierm)
 
-Monitor and control an ArmME (MiFalcon) alarm panel in Home Assistant using
-[pyfskelec](https://github.com/RenierM26/pyfskelec). This unofficial
-integration uses the ArmME cloud over HTTPS. It does not require an MQTT broker.
+Arm and disarm individual partitions, check zone activity and manage zone
+bypass on FSK Electronics ArmME (MiFalcon) alarm panels. This unofficial
+integration connects to the ArmME cloud over HTTPS using
+[pyfskelec](https://github.com/RenierM26/pyfskelec). No MQTT broker is needed.
 
-**Installing a release?** Start with [GitHub Releases](https://github.com/RenierM26/fsk_armme/releases/latest).
-For **0.1.0.0**, use the [setup guide for that tag](https://github.com/RenierM26/fsk_armme/blob/0.1.0.0/README.md).
-This page describes `main`, which includes [unreleased changes](CHANGELOG.md#unreleased).
-The integration version alone doesn't distinguish a manual copy of `main` from
-0.1.0.0. Keep track of the commit if you install from source.
+[![Open FSK ArmME in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=RenierM26&repository=fsk_armme&category=integration)
 
-**On `main`:** use the latest stable Home Assistant Core (minimum **2026.12.3**)
-and an enabled ArmME panel with HTTPS support. MQTT-only panels are not supported.
+**Installing from Marketplace?** The [published release](https://github.com/RenierM26/fsk_armme/releases/latest)
+**0.1.0.0** is listed as **Armme(Beta)**. After [installation](#installation-and-upgrades),
+follow the [0.1.0.0 configuration steps](https://github.com/RenierM26/fsk_armme/blob/0.1.0.0/README.md#configuration).
 
-[Installation](#installation-and-upgrades) · [Entities](#what-the-entities-show) ·
-[Session recovery](#session-recovery) · [Troubleshooting](#troubleshooting)
+**This page describes `main`**, including [unreleased changes](CHANGELOG.md#unreleased).
+Use Home Assistant Core **2026.12.3 or later** and an enabled ArmME panel
+with HTTPS support. MQTT-only panels are not supported. If installing from
+source, record the commit: `main` still has the same version number as 0.1.0.0.
+
+[Installation](#installation-and-upgrades) · [Screenshots](#device-preview) ·
+[Entities](#what-the-entities-show) · [Session recovery](#session-recovery) ·
+[Troubleshooting](#troubleshooting)
 
 ## Breaking changes for existing installations
 
@@ -35,10 +39,11 @@ AC fault. Do not automatically retry an unconfirmed action.
 
 Choose **one** installation method:
 
-- **Marketplace:** In **Settings → Marketplace**, add
-  `https://github.com/RenierM26/fsk_armme` as a custom integration repository.
-  Install **ArmME** and restart Home Assistant. Check which release you
-  installed before following the setup steps below.
+- **Marketplace:** Open the custom repository with the badge above, or use
+  **Settings → Marketplace → Add from link** and paste
+  `https://github.com/RenierM26/fsk_armme`. If prompted, connect GitHub and
+  reopen the link. Add the repository as an **Integration**, install the
+  release and restart Home Assistant.
 - **Manual:** Copy the entire
   [`custom_components/fsk_armme`](custom_components/fsk_armme) directory
   from the revision you chose into `config/custom_components/` and restart
@@ -48,17 +53,29 @@ On `main`, Home Assistant installs [pyfskelec 0.3.3](https://pypi.org/project/py
 with async support. If you used a PR preview, update the entire component and
 restart Home Assistant. No manual SDK reinstall is needed.
 
-**New panel?** Go to **Settings → Devices & services → Add integration**,
-choose **ArmME** and sign in with your ArmME account. Select the panel,
-enter its numeric panel code (including leading zeroes) and choose the
-partition whose zones you want to monitor. The first poll checks panel
-access. Configure each panel only once.
+**Setting up `main`?** Go to **Settings → Devices & services → Add integration**.
+Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
+and sign in with your ArmME account. Select the panel, enter its numeric
+panel code (including leading zeroes) and choose the partition whose zones
+you want to monitor. The first poll checks panel access. Configure each
+panel only once.
 
 **Already using ArmME?** Keep the existing config entry. The update retains the
 device identifier, entity unique IDs, partition option and polling interval.
 Do not remove and re-add the panel. Under **Configure**, changing the selected
 partition changes which zones the existing zone entities and bypass switches
 refer to. Review any automations using them before changing partitions.
+
+## Device preview
+
+These screenshots show the `main` version with a **simulated panel**.
+Select a partition under **Controls** to see its
+[available alarm modes](docs/images/partition-modes.png). Compare **Sensors**
+with **Configuration** to distinguish zone activity from bypass. Here the
+gate is inactive, but its bypass switch is on.
+
+![Garage armed away, house disarmed, front door active and gate bypassed](docs/images/controls.png)
+![Diagnostic readings including a low gate battery, SIM signal and system voltage](docs/images/diagnostics.png)
 
 ## What the entities show
 
@@ -108,7 +125,7 @@ that the old session expired.
 
 1. Verify independently that the previous session ended. **If you cannot
    verify this, leave the session blocked.**
-2. Go to **Settings → Devices & services → ArmME → Reconfigure**.
+2. Go to **Settings → Devices & services → FSK ArmME (MiFalcon) → Reconfigure**.
    Confirm the session ended and correct the code if needed. A reload or
    account reauthentication is not confirmation.
 
