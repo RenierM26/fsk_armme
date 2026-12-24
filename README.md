@@ -4,7 +4,7 @@
 [![Donate](https://img.shields.io/badge/donate-Coffee-yellow.svg)](https://www.buymeacoffee.com/renierm)
 
 Monitor and control an ArmME (MiFalcon) alarm panel in Home Assistant using
-[pyfskelec](https://pypi.org/project/pyfskelec/). This unofficial
+[pyfskelec](https://pypi.org/project/pyfskelec/0.3.1/). This unofficial
 integration uses the ArmME cloud over HTTPS. It does not require an MQTT broker.
 
 **Supported version:** latest stable Home Assistant Core, currently **2026.12.3**.
@@ -102,11 +102,6 @@ Core version, symptom and integration diagnostics. Review any logs before
 sharing. Do not post raw requests, account details, codes or alarm activity.
 
 ## Development
-
-For testing this PR before the SDK release, both the manifest and the test
-requirements pin the same [pyfskelec 0.3.1 candidate](https://github.com/RenierM26/pyfskelec/pull/24)
-by commit and archive checksum. Installation needs access to GitHub. Switch
-both pins to the released PyPI package before merging.
 
 Use Python 3.14 in a clean virtual environment. Tests use Home Assistant's
 config flows, registries, coordinator and services with a local ArmME simulator.
