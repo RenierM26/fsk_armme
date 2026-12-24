@@ -1,6 +1,7 @@
 {
   "domain": "fsk_armme",
   "name": "ArmME",
+  "categories": ["security_safety.alarm_systems"],
   "codeowners": ["@RenierM26"],
   "config_flow": true,
   "dependencies": [],
