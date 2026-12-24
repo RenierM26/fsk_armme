@@ -1,0 +1,59 @@
+# Contributing to ArmME
+
+Use this repository for the Home Assistant integration: setup, entities,
+state updates and recovery. The [pyfskelec SDK](https://github.com/RenierM26/pyfskelec)
+handles the cloud protocol and command verification.
+
+## Local checks
+
+From the repository root, use Python 3.14 in a fresh virtual environment.
+The dependencies install from PyPI. Tests run the integration and the
+installed SDK against the **loopback simulator** in
+[`tests/conftest.py`](tests/conftest.py). No cloud login, real panel or
+Home Assistant configuration is needed.
+
+```bash
+python3.14 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-test.txt
+python -m pip check
+python -m ruff check .
+python -m ruff format --check .
+python -m mypy custom_components/fsk_armme
+python -m pytest -q --cov=custom_components.fsk_armme --cov-report=term-missing
+```
+
+On Windows, create the environment with `py -3.14 -m venv .venv` and activate
+it with `.\.venv\Scripts\Activate.ps1` in PowerShell instead of the first two
+commands. The [integration workflow](.github/workflows/tests.yaml) runs
+against the latest stable Core. GitHub also runs hassfest and HACS validation.
+
+## Preparing a change
+
+- For behavior changes, add a regression test using synthetic data.
+  The simulator can refuse a request (`panel.fail`), hold it in flight
+  (`panel.pause`, `panel.started`, `panel.resume`) and count requests
+  (`panel.calls`). Check both the entity state **and** what the integration
+  did not send. See [the cancelled Open cases](tests/test_pr4_open_races.py).
+- Keep credentials, identifiers, real logs and panel activity out of examples,
+  screenshots and fixtures. Never send a live command to reproduce a bug.
+  See [security reporting](SECURITY.md) for sensitive issues.
+- If you change user-facing strings, update both `strings.json` and
+  `translations/en.json` under [the component](custom_components/fsk_armme).
+- Document user-visible changes under [Unreleased](CHANGELOG.md#unreleased).
+  Explain any impact on entity identity, automations, permissions or recovery,
+  and how users should upgrade. Include the checks you actually ran in the PR.
+
+## Before a release
+
+1. Match the Core minimum in [hacs.json](hacs.json) to the lower bound in
+   [requirements-test.txt](requirements-test.txt). Match the exact published
+   `pyfskelec[async]` pin there to the
+   [manifest](custom_components/fsk_armme/manifest.json). Do not ship a
+   preview archive or branch reference.
+2. Update the manifest version and move the unreleased notes into a dated
+   section. Check the README against the installation path for that release.
+   Keep the integration version separate from the SDK version.
+3. Run the local checks and verify the PR checks. After merge, verify the
+   exact revision and its checks before tagging. The tag must match the
+   integration manifest version. Include upgrade steps in the release notes.

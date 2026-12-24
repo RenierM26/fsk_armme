@@ -35,4 +35,6 @@ jobs:
           ruff format --check .
           python -m mypy custom_components/fsk_armme
       - name: Run offline integration tests
-        run: python -m pytest -q --cov=custom_components.fsk_armme --cov-report=term-missing
+        run: >-
+          python -m pytest -q --cov=custom_components.fsk_armme
+          --cov-report=term-missing --cov-report=markdown-append:"$GITHUB_STEP_SUMMARY"

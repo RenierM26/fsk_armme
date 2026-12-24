@@ -1,0 +1,56 @@
+name: Bug report
+description: Report an ArmME integration problem in Home Assistant
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This report is public.** For a suspected vulnerability, use the
+        [security policy](https://github.com/RenierM26/fsk_armme/security/policy) instead.
+        Never post account details, passwords, tokens, panel codes, serial numbers,
+        device or session IDs, zone names, alarm activity, raw diagnostics or logs.
+        Do not repeat a command or clear a session warning to reproduce a problem.
+  - type: input
+    id: core
+    attributes:
+      label: Home Assistant Core version
+      placeholder: "2026.12.3"
+    validations:
+      required: true
+  - type: input
+    id: integration
+    attributes:
+      label: ArmME integration release or commit
+      description: For a manual install from main, include the commit if known.
+      placeholder: "0.1.0.0 or main at a commit"
+    validations:
+      required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: Installation method
+      options:
+        - Marketplace or HACS
+        - Manual copy
+        - Development environment
+        - Other or unsure
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened?
+      description: Describe what you expected and what happened instead. Use made-up names.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps or circumstances
+      description: Describe what led to the problem. A single observation is enough.
+  - type: input
+    id: reason
+    attributes:
+      label: Bypass blocked reason (optional)
+      description: For unavailable bypass switches, share only bypass.blocked_reason if present in diagnostics.
+      placeholder: partition_not_in_access_list

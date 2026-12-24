@@ -7,9 +7,17 @@ Monitor and control an ArmME (MiFalcon) alarm panel in Home Assistant using
 [pyfskelec](https://github.com/RenierM26/pyfskelec). This unofficial
 integration uses the ArmME cloud over HTTPS. It does not require an MQTT broker.
 
-**Supported version:** latest stable Home Assistant Core, currently **2026.12.3**.
-Earlier Core versions are not supported. Use an enabled panel that supports the
-ArmME HTTPS API. MQTT-only devices are not supported.
+**Installing a release?** Start with [GitHub Releases](https://github.com/RenierM26/fsk_armme/releases/latest).
+For **0.1.0.0**, use the [setup guide for that tag](https://github.com/RenierM26/fsk_armme/blob/0.1.0.0/README.md).
+This page describes `main`, which includes [unreleased changes](CHANGELOG.md#unreleased).
+The integration version alone doesn't distinguish a manual copy of `main` from
+0.1.0.0. Keep track of the commit if you install from source.
+
+**On `main`:** use the latest stable Home Assistant Core (minimum **2026.12.3**)
+and an enabled ArmME panel with HTTPS support. MQTT-only panels are not supported.
+
+[Installation](#installation-and-upgrades) · [Entities](#what-the-entities-show) ·
+[Session recovery](#session-recovery) · [Troubleshooting](#troubleshooting)
 
 ## Breaking changes for existing installations
 
@@ -25,19 +33,26 @@ AC fault. Do not automatically retry an unconfirmed action.
 
 ## Installation and upgrades
 
-Home Assistant installs [pyfskelec 0.3.3](https://pypi.org/project/pyfskelec/0.3.3/)
+Choose **one** installation method:
+
+- **Marketplace:** In **Settings → Marketplace**, add
+  `https://github.com/RenierM26/fsk_armme` as a custom integration repository.
+  Install **ArmME** and restart Home Assistant. Check which release you
+  installed before following the setup steps below.
+- **Manual:** Copy the entire
+  [`custom_components/fsk_armme`](custom_components/fsk_armme) directory
+  from the revision you chose into `config/custom_components/` and restart
+  Home Assistant. Don't mix files from different versions.
+
+On `main`, Home Assistant installs [pyfskelec 0.3.3](https://pypi.org/project/pyfskelec/0.3.3/)
 with async support. If you used a PR preview, update the entire component and
 restart Home Assistant. No manual SDK reinstall is needed.
 
-1. In **Settings → Marketplace**, add `https://github.com/RenierM26/fsk_armme`
-   as a custom integration repository. Install **ArmME** and restart Home Assistant.
-   For a manual installation, copy the entire `custom_components/fsk_armme`
-   directory into `config/custom_components/` and restart.
-2. For a new panel, open **Settings → Devices & services → Add integration**,
-   choose **ArmME**, and sign in with your ArmME account.
-3. Select the panel, enter its numeric panel code (including any leading zeroes)
-   and choose the partition whose zones you want to monitor. The first poll
-   checks panel access. Configure each panel only once.
+**New panel?** Go to **Settings → Devices & services → Add integration**,
+choose **ArmME** and sign in with your ArmME account. Select the panel,
+enter its numeric panel code (including leading zeroes) and choose the
+partition whose zones you want to monitor. The first poll checks panel
+access. Configure each panel only once.
 
 **Already using ArmME?** Keep the existing config entry. The update retains the
 device identifier, entity unique IDs, partition option and polling interval.
@@ -79,27 +94,34 @@ Short-lived changes between polls may not be observed.
   once and checks the resulting state before confirming it. If an action is
   **unconfirmed**, check the panel or the ArmME app before trying again.
   An exit delay can outlast the confirmation window.
-- A failed or cancelled poll makes entities unavailable. If the SDK
-  confirmed cleanup, normal polling can recover automatically. Home Assistant
-  never repeats a command or resends an earlier Close.
-- If Open or Close is **unconfirmed**, the integration will not open a new
-  session, even after a reload or restart. ArmME provides no way to verify
-  expiry from elapsed time. After five minutes a runtime failure appears as
-  a setup error in Home Assistant; this does not contact the panel.
-- Verify independently that the previous session has ended. Then go to
-  **Settings → Devices & services → ArmME → Reconfigure**. Confirm the
-  session ended and correct the panel code if needed. If you cannot verify
-  that the session ended, leave it blocked. A reload or account
-  reauthentication is not confirmation.
-- After a rejection, an older build's pending retry, or a prolonged outage,
-  Reconfigure asks for your password and panel code. A rejected Open stops
-  automatic attempts with the saved code, including when opening a session
-  for an alarm or bypass command. A rejected action or a different one-off
-  code does not invalidate the saved code. This also applies when a request
-  is cancelled. An old code's refusal cannot block a replacement code, but
-  changing the code never clears an uncertain session. Check the code and
-  permissions before resubmitting. Service resumes only after a fresh status
-  read and confirmed Close.
+
+## Session recovery
+
+**A poll failed or was cancelled.** Entities become unavailable. If the SDK
+confirmed cleanup, normal polling can recover automatically. Home Assistant
+never repeats a command or resends an earlier Close.
+
+**Open or Close was unconfirmed.** The integration blocks new sessions,
+even across reloads and restarts. A runtime failure appears as a setup
+error after five minutes. That timer does not contact the panel or prove
+that the old session expired.
+
+1. Verify independently that the previous session ended. **If you cannot
+   verify this, leave the session blocked.**
+2. Go to **Settings → Devices & services → ArmME → Reconfigure**.
+   Confirm the session ended and correct the code if needed. A reload or
+   account reauthentication is not confirmation.
+
+**Open was explicitly refused.** Automatic attempts with the saved code stop,
+including when Open was part of an arm or bypass command. Check the code
+and permissions before resubmitting. A rejected action or a different
+one-off code does not invalidate the saved code. These rules also apply
+when a request is cancelled. An old code's refusal cannot block a
+replacement code, but changing the code never clears an uncertain session.
+
+After a rejection, an older build's pending retry, or a prolonged outage,
+**Reconfigure** asks for your password and panel code. Service resumes only
+after a fresh status read and confirmed Close.
 
 ## Troubleshooting
 
@@ -124,23 +146,14 @@ reauthenticate, use the same ArmME account. Neither flow switches an existing
 entry to a different panel. If panel access is refused, check the code,
 selected partition and permissions in ArmME.
 
-For [bug reports](https://github.com/RenierM26/fsk_armme/issues), include the
-Core version, symptom and integration diagnostics. Review any logs before
-sharing. Do not post raw requests, account details, codes or alarm activity.
+## Help and contributions
 
-## Development
-
-Use Python 3.14 in a clean virtual environment. Tests use Home Assistant's
-config flows, registries, coordinator and services with a local ArmME simulator.
-No cloud credentials or physical alarm are required.
-
-```bash
-python -m pip install -r requirements-test.txt
-python -m pip check
-ruff check .
-ruff format --check .
-python -m mypy custom_components/fsk_armme
-python -m pytest -q --cov=custom_components.fsk_armme --cov-report=term-missing
-```
+- [Report a bug](https://github.com/RenierM26/fsk_armme/issues/new?template=bug_report.yml)
+  with your Core version, release or commit, and what you observed. For a
+  bypass issue, the `bypass.blocked_reason` field is often enough. **Do not
+  post raw diagnostics, logs, credentials, identifiers or alarm activity.**
+- For a suspected vulnerability, follow [private reporting guidance](SECURITY.md).
+- See [Contributing](CONTRIBUTING.md) for local checks and how to use
+  the simulated panel. No cloud account or real alarm is needed.
 
 Licensed under [GPL-3.0](LICENSE).
