@@ -54,8 +54,12 @@ class PanelTransport:
         trace.on_connection_create_start.append(_connecting)
         trace.on_connection_create_end.append(_connected)
         trace.on_request_exception.append(self._request_failed)
+        # Created during entry setup: Core detaches this session on failed
+        # setup and after async_unload_entry drains the transaction. Calling
+        # close() ourselves would also close Home Assistant's shared connector.
         self.session = async_create_clientsession(
             hass,
+            auto_cleanup=True,
             cookie_jar=aiohttp.DummyCookieJar(),
             trace_configs=[trace],
             middlewares=[_deliver_close],
