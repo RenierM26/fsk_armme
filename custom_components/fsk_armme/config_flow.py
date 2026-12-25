@@ -342,10 +342,10 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_DEVICE_SERIAL: self._devices[selected].serial_no,
                     CONF_DEVICE_NAME: device.name,
                     CONF_PARTITION: partition,
+                    # Even verified metadata can go stale before the first
+                    # successful panel read, including during Core retries.
+                    CONF_PENDING_ASSIGNMENT: True,
                 }
-                if self._metadata_pending:
-                    # Core may retry after a restart or a change in assignment.
-                    data[CONF_PENDING_ASSIGNMENT] = True
                 return self.async_create_entry(
                     title=title,
                     data=data,
@@ -619,27 +619,30 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 ):
                     return self.async_abort(reason="options_changed")
                 if (
+                    fresh is not None
+                    and coordinator is not None
+                    and fresh.device.device_type_id != coordinator.device.device_type_id
+                ):
+                    fresh = None
+                if fresh is not None:
+                    # The panel identity is verified independently of whether
+                    # this account can select the requested partitions.
+                    async_bind_serial(self.hass, entry, fresh.device)
+                if (
                     fresh is None
-                    or (
-                        coordinator is not None
-                        and fresh.device.device_type_id
-                        != coordinator.device.device_type_id
-                    )
                     or not fresh.limit
                     or not all(fresh.permits(n) for n in selected_ids | {target})
                 ):
                     errors["base"] = "cannot_verify_partition"
-                else:
-                    async_bind_serial(self.hass, entry, fresh.device)
-                    if self._selection_changed(selected_ids, fresh.choices):
-                        errors["base"] = "partition_names_changed"
-                        choices = fresh.choices
-                        accessible = {
-                            int(o["value"])
-                            for o in choices
-                            if fresh.permits(int(o["value"]))
-                        }
-                        self._refreshed = (names, fresh)
+                elif self._selection_changed(selected_ids, fresh.choices):
+                    errors["base"] = "partition_names_changed"
+                    choices = fresh.choices
+                    accessible = {
+                        int(o["value"])
+                        for o in choices
+                        if fresh.permits(int(o["value"]))
+                    }
+                    self._refreshed = (names, fresh)
                 if coordinator and (
                     fresh is None
                     or fresh.names.partition_names != coordinator.names.partition_names
