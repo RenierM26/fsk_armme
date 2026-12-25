@@ -4,6 +4,7 @@ from contextlib import suppress
 
 import pytest
 
+from custom_components.fsk_armme import coordinator
 from custom_components.fsk_armme.const import CONF_PENDING_ASSIGNMENT, DOMAIN
 from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
@@ -189,6 +190,118 @@ async def test_null_upgrade_requires_exact_legacy_pair(
     assert entry.data["device_serial"] == saved
     assert entry.unique_id == unique_id
     assert not panel.calls["Open"]
+
+
+async def test_disarm_after_sibling_observed_revocation(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """A cached denial must not block a freshly verified disarm."""
+    panel.partitions[0]["AwayArmed"] = True
+    await entry.runtime_data.async_refresh()
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 2}]
+    await command(hass, GARAGE, "alarm_arm_away")
+    assert require_state(hass, HOUSE).state == "armed_away"
+    assert not require_state(hass, HOUSE).attributes["supported_features"]
+
+    panel.calls.clear()
+    with pytest.raises(HomeAssistantError):
+        await command(hass, HOUSE, "alarm_disarm")
+    assert not panel.calls["Open"] and not panel.calls["Disarm"]
+
+    panel.calls.clear()
+    panel.devices[0]["PartitionAccess"] = [{"Partition": -1}]
+    await command(hass, HOUSE, "alarm_disarm")
+    assert panel.calls.get("list") == panel.calls.get("GetDeviceProperties") == 1
+    assert panel.calls.get("Open") == panel.calls.get("Close") == 1
+    assert panel.calls.get("Disarm") == 1
+    assert require_state(hass, HOUSE).state == "disarmed"
+    assert require_state(hass, HOUSE).attributes["supported_features"]
+
+
+async def test_poll_after_sibling_observed_revocation(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Recover controls and read fresh extra rows without a second command."""
+    await configure(hass, entry, extra_partitions=["1"])
+    other = sensor(hass, "partition-1-zone-1")
+    assert require_state(hass, other).state == "on"
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 2}]
+    await command(hass, GARAGE, "alarm_arm_away")
+    assert not require_state(hass, HOUSE).attributes["supported_features"]
+    assert require_state(hass, other).state == "unavailable"
+
+    panel.devices[0]["PartitionAccess"] = [{"Partition": -1}]
+    panel.zones[0]["IsActive"] = False
+    panel.paths.clear()
+    await entry.runtime_data.async_refresh()
+    reads = [int(p.split("/")[7]) for p in panel.paths if "/ZoneStatus/" in p]
+    assert reads == [1, 2]
+    assert require_state(hass, HOUSE).attributes["supported_features"]
+    assert require_state(hass, other).state == "off"
+    panel.calls.clear()
+    await entry.runtime_data.async_refresh()
+    assert not panel.calls["list"]
+
+
+async def test_restoration_after_initial_recheck(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep looking for restored access without a new login or per-poll discovery."""
+    now = 1000.0
+    monkeypatch.setattr(coordinator, "monotonic", lambda: now)
+    await configure(hass, entry, extra_partitions=["1"])
+    other = sensor(hass, "partition-1-zone-1")
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 2}]
+    await command(hass, GARAGE, "alarm_arm_away")
+    panel.calls.clear()
+    panel.paths.clear()
+    await entry.runtime_data.async_refresh()
+    assert panel.calls.get("list") == 1
+    assert not panel.calls.get("Token")
+    assert require_state(hass, other).state == "unavailable"
+
+    now += 299
+    await entry.runtime_data.async_refresh()
+    assert panel.calls.get("list") == 1
+    assert [int(p.split("/")[7]) for p in panel.paths if "/ZoneStatus/" in p] == [2, 2]
+
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 1}, {"Partition": 2}]
+    now += 1
+    await entry.runtime_data.async_refresh()
+    assert panel.calls.get("list") == 2
+    assert not panel.calls.get("Token")
+    assert require_state(hass, HOUSE).attributes["supported_features"]
+    assert require_state(hass, other).state == "on"
+
+    now += 300
+    await entry.runtime_data.async_refresh()
+    assert panel.calls.get("list") == 2
+
+
+@pytest.mark.parametrize("change", ["credentials", "serial", "outage"])
+async def test_access_recheck_requires_same_target(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, change: str
+) -> None:
+    """Do not resume sessions with a changed or unverified target."""
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 2}]
+    await command(hass, GARAGE, "alarm_arm_away")
+    panel.calls.clear()
+    panel.devices[0]["PartitionAccess"] = [{"Partition": -1}]
+    if change == "credentials":
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, "panel_code": "998877"}
+        )
+    elif change == "serial":
+        panel.devices[0]["SerialNo"] = "REPLACEMENT"
+    else:
+        panel.fail["GetDeviceProperties"] = 503, {}
+    await entry.runtime_data.async_refresh()
+    assert not entry.runtime_data.last_update_success
+    assert not panel.calls["Open"] and not panel.calls["ZoneStatus"]
+    assert require_state(hass, HOUSE).state == "unavailable"
 
 
 async def test_extra_revoked_then_restored(

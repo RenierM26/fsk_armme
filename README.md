@@ -171,6 +171,10 @@ Short-lived changes between polls may not be observed.
   assigned partition. The next command still verifies its own target.
   When ArmME reports that an additional monitored partition is no longer
   assigned, its zone sensors become unavailable and polling skips it.
+  After a command detects an assignment change, the next poll rechecks
+  access. If access is still missing, ArmME checks again on the first
+  poll after five minutes and repeats until access returns. Zone sensors
+  wait for fresh readings; no command is replayed.
 - Once a panel reports a serial number, the entry remembers it. A different
   serial at the same device ID or conflicting serials stop access. Confirm
   any hardware replacement before configuring a new panel.
@@ -272,9 +276,10 @@ ArmME can assign access to the entire panel (`Partition: -1`) or list specific
 partitions. Keep a **positive** partition number in **Configure** in either
 case. A panel-wide assignment never changes the selected target.
 `partition_not_in_access_list` means that the account lists other partitions
-but not the selected one. Check sharing permissions in ArmME and reload the
-integration after a change. Do not switch partitions just to clear this
-warning: doing so retargets the existing zone entities.
+but not the selected one. Check sharing permissions in ArmME. After a change,
+wait for the next access check or reload the integration for an immediate
+check. Do not switch partitions just to clear this warning: doing so
+retargets the existing zone entities.
 
 Use **Reconfigure** to change the password or panel code. When prompted to
 reauthenticate, use the same ArmME account. Neither flow switches an existing

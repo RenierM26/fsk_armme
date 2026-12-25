@@ -18,6 +18,8 @@
   successful panel read, even if initial validation succeeded. A denied
   partition no longer blocks commands on other authorized partitions.
   Drop revoked additional partitions' readings and skip their zone requests.
+  Recheck denied access so controls and additional zone monitoring can
+  recover without a reload or a command on another partition.
 - Distinguish authentication and connection errors from a missing panel
   during reconfiguration and reauthentication.
 - User calls to `fsk_armme.arm_stay_profile` now require administrator access.

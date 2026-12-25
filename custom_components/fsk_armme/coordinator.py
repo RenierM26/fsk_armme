@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
 import logging
+from time import monotonic
 from typing import Any, Literal
 
 from pyfskelec import (
@@ -65,6 +66,7 @@ from .session_recovery import blocked_reason, defer_session
 from .transport import PanelTransport
 
 _LOGGER = logging.getLogger(__name__)
+_ACCESS_RECHECK_INTERVAL = timedelta(minutes=5).total_seconds()
 
 type ArmmeConfigEntry = ConfigEntry[ArmmeDataUpdateCoordinator]
 type Mode = Literal["stay", "away", "sleep", "disarm"]
@@ -107,7 +109,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         )
         self._transport = PanelTransport(hass)
         self._needs_rediscovery = False
-        self._refresh_access = False
+        self._refresh_access_at: float | None = None
         self.extra_partitions: tuple[int, ...] = ()
         self.extra_zones: dict[int, tuple[ZoneStatus, ...]] = {}
         # Extend the SDK transaction boundary through state publication and unload.
@@ -128,7 +130,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self._last_published = current
         super().async_update_listeners()
 
-    async def _async_setup(self) -> None:
+    async def _async_setup(self, *, recheck_access: bool = False) -> None:
         """Resolve identity and capabilities at startup and before resuming polling."""
         state = self.entry.state
         data = self.entry.data
@@ -137,13 +139,20 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="invalid_code"
             )
-        client = create_client(
-            self.hass,
-            communicator_seconds=self.communicator_seconds,
-            session=self._transport.session,
-        )
         try:
-            await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
+            if recheck_access:
+                # Checking assignments is not a reconnect. Keep the current
+                # login and communicator cache, never mix in replacement data.
+                if data is not self._entry_data or options is not self._entry_options:
+                    raise UpdateFailed("Entry changing")
+                client = self.client
+            else:
+                client = create_client(
+                    self.hass,
+                    communicator_seconds=self.communicator_seconds,
+                    session=self._transport.session,
+                )
+                await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
             device, names = await async_get_bound_panel(client, self.entry)
             capability = await client.get_device_capability(device.device_id)
         except PanelIdentityError:
@@ -185,7 +194,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self.client = client
         self.names = names
         self._needs_rediscovery = False
-        self._refresh_access = False
+        self._refresh_access_at = None
         self._set_scope(device, capability)
 
     @callback
@@ -214,6 +223,23 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             for number, zones in self.extra_zones.items()
             if number in self.extra_partitions
         }
+
+    def _schedule_access_recheck(self, snapshot: MonitoringSnapshot) -> None:
+        """Keep checking denied targets even if Core hides their controls."""
+        if self._refresh_access_at is not None:
+            return
+        targets = (
+            self.partition,
+            *self._entry_options.get(CONF_EXTRA_PARTITIONS, ()),
+            *range(1, len(snapshot.partitions) + 1),
+        )
+        if any(
+            type(n) is int
+            and 1 <= n <= self.capability.partitions
+            and not self.device.has_partition_access(n)
+            for n in targets
+        ):
+            self._refresh_access_at = monotonic() + _ACCESS_RECHECK_INTERVAL
 
     async def _async_update_data(self) -> MonitoringSnapshot:
         """Let the SDK own open/read/close, including cancellation and optional COM."""
@@ -256,10 +282,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise UpdateFailedUnreachable(
                     translation_domain=DOMAIN, translation_key=reason
                 )
-            if self._needs_rediscovery or self._refresh_access:
+            if self._needs_rediscovery or (
+                self._refresh_access_at is not None
+                and monotonic() >= self._refresh_access_at
+            ):
                 # An uncertain session or refused Open is blocked above.
-                # Recheck identity and access before resuming normal polling.
-                await self._async_setup()
+                # Reconnect takes precedence over a scheduled assignment check.
+                await self._async_setup(recheck_access=not self._needs_rediscovery)
                 if self.entry.state is not ConfigEntryState.LOADED:
                     raise UpdateFailed("Entry changing")
             pin = self.entry.data[CONF_PANEL_CODE]
@@ -308,6 +337,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 if self._entry_data.get(CONF_PENDING_ASSIGNMENT):
                     self._confirm_assignment()
                 self.extra_zones = extra
+                self._schedule_access_recheck(primary)
                 self._check_entity_labels()
             except asyncio.CancelledError as err:
                 self._record_cancellation(pin, err)
@@ -476,7 +506,12 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     async def _async_check_target(self, partition: int) -> None:
         """Recheck the live account under the transaction lock, without a PIN."""
         self._check_command_entry()
-        if not self.can_control(partition):
+        # A cached account denial can expire. Keep local capability and
+        # transport restrictions, then require live permission before Open.
+        if self._control_blocked_reason(partition) not in (
+            None,
+            "partition_not_in_access_list",
+        ):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="rejected"
             )
@@ -503,12 +538,15 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         ):
             raise PanelIdentityError("Changed control labels")
         if device != self.device or capability != self.capability:
+            if device.partition_access != self.device.partition_access:
+                # Even a permitted command can discover a sibling's revocation.
+                self._refresh_access_at = monotonic()
             self._set_scope(device, capability)
             self.async_update_listeners()
         if not self.can_control(partition):
             # A verified denial is local to this target, not a lost session.
             # Recheck on the next poll without blocking verified siblings.
-            self._refresh_access = True
+            self._refresh_access_at = monotonic()
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="rejected"
             )
