@@ -9,30 +9,37 @@ from custom_components.fsk_armme.const import (
     CONF_SESSION_UNCONFIRMED,
     DOMAIN,
 )
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
     ConfigEntryState,
+    ConfigFlowResult,
 )
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .conftest import PANEL, USER
+from .conftest import PANEL, USER, Panel, assert_entry_state, require_state
 
 GARAGE = "alarm_control_panel.test_panel_garage"
 CREDENTIALS = {"password": USER["password"], "panel_code": "0089"}
 
 
-async def reconfigure(hass, entry):
+async def reconfigure(hass: HomeAssistant, entry: ArmmeConfigEntry) -> ConfigFlowResult:
+    """Start a reconfiguration flow for the existing entry."""
     return await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
     )
 
 
-def open_codes(panel):
+def open_codes(panel: Panel) -> list[str]:
+    """Read the codes sent to the simulator in session order."""
     return [data["PanelCode"] for name, data in panel.posts if name == "Open"]
 
 
-async def test_confirmed_retry_rejected_needs_corrected_pin(hass, entry, panel):
+async def test_confirmed_retry_rejected_needs_corrected_pin(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """Actually reach a rejection: the five-minute timer must never send Open."""
     panel.fail["Close"] = (503, {})
     await entry.runtime_data.async_refresh()
@@ -45,7 +52,7 @@ async def test_confirmed_retry_rejected_needs_corrected_pin(hass, entry, panel):
         form["flow_id"], {"session_ended": True, "panel_code": "0077"}
     )
     await hass.async_block_till_done()
-    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert_entry_state(entry, ConfigEntryState.SETUP_ERROR)
     assert entry.data[CONF_OPEN_REJECTED]
     assert CONF_SESSION_UNCONFIRMED not in entry.data
     assert open_codes(panel)[-1] == "0077"
@@ -63,7 +70,7 @@ async def test_confirmed_retry_rejected_needs_corrected_pin(hass, entry, panel):
     assert panel.calls == before
     await flow.async_configure(form["flow_id"], CREDENTIALS)
     await hass.async_block_till_done()
-    assert entry.state is ConfigEntryState.LOADED
+    assert_entry_state(entry, ConfigEntryState.LOADED)
     assert CONF_OPEN_REJECTED not in entry.data
     assert open_codes(panel) == [
         PANEL["panel_code"],
@@ -73,12 +80,15 @@ async def test_confirmed_retry_rejected_needs_corrected_pin(hass, entry, panel):
     ]
 
 
-async def test_runtime_open_rejection_stops_polls_and_commands(hass, entry, panel):
+async def test_runtime_open_rejection_stops_polls_and_commands(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Keep a rejected stored code out of subsequent reads and writes."""
     coordinator = entry.runtime_data
     panel.fail["Open"] = (200, {"Succeeded": False})
     await coordinator.async_refresh()
     assert not coordinator.client.panel_session_pending(coordinator.device.device_id)
-    assert hass.states.get(GARAGE).state == "unavailable"
+    assert require_state(hass, GARAGE).state == "unavailable"
     assert entry.data[CONF_OPEN_REJECTED]
     panel.fail.clear()
     await coordinator.async_refresh()
@@ -90,7 +100,9 @@ async def test_runtime_open_rejection_stops_polls_and_commands(hass, entry, pane
 
 
 @pytest.mark.parametrize("guard", [True, {"retry_at": 1, "delay": 300}])
-async def test_stored_session_may_have_rejected_old_code(hass, entry, panel, guard):
+async def test_stored_session_may_have_rejected_old_code(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, guard: str
+) -> None:
     """A legacy guard can outlive a failed automatic probe and a restart."""
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, CONF_SESSION_UNCONFIRMED: guard}
@@ -113,12 +125,15 @@ async def test_stored_session_may_have_rejected_old_code(hass, entry, panel, gua
     panel.devices[0]["SerialNo"] = "TEST-42"
     await flow.async_configure(form["flow_id"], confirmed)
     await hass.async_block_till_done()
-    assert entry.state is ConfigEntryState.LOADED
+    assert_entry_state(entry, ConfigEntryState.LOADED)
     assert CONF_SESSION_UNCONFIRMED not in entry.data
     assert open_codes(panel) == [PANEL["panel_code"], CREDENTIALS["panel_code"]]
 
 
-async def test_reauth_does_not_confirm_session(hass, entry, panel):
+async def test_reauth_does_not_confirm_session(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Keep reauthentication separate from confirming session closure."""
     panel.fail["Close"] = (503, {})
     await entry.runtime_data.async_refresh()
     guard = entry.data[CONF_SESSION_UNCONFIRMED]
@@ -131,12 +146,14 @@ async def test_reauth_does_not_confirm_session(hass, entry, panel):
     )
     await flow.async_configure(form["flow_id"], CREDENTIALS)
     await hass.async_block_till_done()
-    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert_entry_state(entry, ConfigEntryState.SETUP_ERROR)
     assert entry.data[CONF_SESSION_UNCONFIRMED] == guard
     assert panel.calls["Open"] == 2
 
 
-async def test_stale_credentials_cannot_confirm_during_discovery(hass, entry, panel):
+async def test_stale_credentials_cannot_confirm_during_discovery(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """A newer incident during awaited discovery must survive submission."""
     form = await reconfigure(hass, entry)
     panel.pause = "list"
@@ -156,8 +173,8 @@ async def test_stale_credentials_cannot_confirm_during_discovery(hass, entry, pa
 
 
 async def test_poll_cancelled_behind_command_does_not_claim_its_session(
-    hass, entry, panel
-):
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """Publish unavailability even if cancellation happens before acquiring the lock."""
     coordinator = entry.runtime_data
     panel.pause = "Close"
@@ -169,18 +186,18 @@ async def test_poll_cancelled_behind_command_does_not_claim_its_session(
         poll.cancel()
         with pytest.raises(asyncio.CancelledError):
             await poll
-        assert hass.states.get(GARAGE).state == "unavailable"
+        assert require_state(hass, GARAGE).state == "unavailable"
         panel.resume.set()
         await command
     assert CONF_SESSION_UNCONFIRMED not in entry.data
     assert panel.calls["AwayArm"] == 1
     await coordinator.async_refresh()
-    assert hass.states.get(GARAGE).state == "armed_away"
+    assert require_state(hass, GARAGE).state == "armed_away"
 
 
 async def test_cleanly_cancelled_poll_publishes_until_next_good_read(
-    hass, entry, panel
-):
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """Do not leave a cancelled poll looking like a current disarmed reading."""
     coordinator = entry.runtime_data
     panel.pause = "Close"
@@ -194,13 +211,13 @@ async def test_cleanly_cancelled_poll_publishes_until_next_good_read(
             await poll
     assert not coordinator.client.panel_session_pending(coordinator.device.device_id)
     assert CONF_SESSION_UNCONFIRMED not in entry.data
-    assert hass.states.get(GARAGE).state == "unavailable"
+    assert require_state(hass, GARAGE).state == "unavailable"
     panel.fail["PartitionStatusAll"] = (503, {})
     for _ in range(2):
         await coordinator.async_refresh()
         assert not coordinator.last_update_success
-        assert hass.states.get(GARAGE).state == "unavailable"
+        assert require_state(hass, GARAGE).state == "unavailable"
     panel.fail.clear()
     panel.partitions[1]["AwayArmed"] = True
     await coordinator.async_refresh()
-    assert hass.states.get(GARAGE).state == "armed_away"
+    assert require_state(hass, GARAGE).state == "armed_away"

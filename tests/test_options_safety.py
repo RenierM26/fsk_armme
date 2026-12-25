@@ -1,21 +1,26 @@
 """Check that the ArmME safety guards apply only to the intended changes."""
 
 from custom_components.fsk_armme.const import DOMAIN
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntryState
+from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry as ir
 
-from .conftest import USER
+from .conftest import USER, Panel
 from .test_monitoring import configure
 
 
-async def test_stale_retry_aborts_without_reloading(hass, entry, panel):
+async def test_stale_retry_aborts_without_reloading(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """A validation error must not let the old flow adopt newer options."""
     options = hass.config_entries.options
     old = await options.async_init(entry.entry_id)
     retry = await options.async_configure(
         old["flow_id"], {"communicator_interval": "-1"}
     )
+    assert retry["errors"] is not None
     assert "communicator_interval" in retry["errors"]
     await configure(hass, entry, read_only=True)
     before = panel.calls.copy()
@@ -31,7 +36,9 @@ async def test_stale_retry_aborts_without_reloading(hass, entry, panel):
     assert panel.calls == before
 
 
-async def test_same_reason_new_incident_resets_dismissal_only_once(hass, entry, panel):
+async def test_same_reason_new_incident_resets_dismissal_only_once(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """A reload preserves dismissal, but a distinct refusal does not."""
     registry = ir.async_get(hass)
     key = f"access_{entry.entry_id}"
@@ -45,7 +52,9 @@ async def test_same_reason_new_incident_resets_dismissal_only_once(hass, entry, 
     assert entry.state is ConfigEntryState.SETUP_ERROR
     assert panel.calls == before
     assert entry.data["open_rejected"] == previous
-    assert registry.async_get_issue(DOMAIN, key).dismissed_version is not None
+    issue = registry.async_get_issue(DOMAIN, key)
+    assert issue is not None
+    assert issue.dismissed_version is not None
 
     flow = hass.config_entries.flow
     form = await flow.async_init(
@@ -59,11 +68,14 @@ async def test_same_reason_new_incident_resets_dismissal_only_once(hass, entry, 
     assert panel.calls["Open"] == before["Open"] + 1
     assert entry.data["open_rejected"] != previous
     issue = registry.async_get_issue(DOMAIN, key)
+    assert issue is not None
     assert issue.translation_key == "open_rejected"
     assert issue.active and issue.dismissed_version is None
 
 
-async def test_legacy_interval_is_not_a_higher_limit(hass, entry, panel):
+async def test_legacy_interval_is_not_a_higher_limit(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """Keep the old value, but disallow choosing another value over one day."""
     hass.config_entries.async_update_entry(
         entry, options={**entry.options, "update_interval": 172800}
@@ -83,10 +95,13 @@ async def test_legacy_interval_is_not_a_higher_limit(hass, entry, panel):
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
+    assert entry.runtime_data.update_interval is not None
     assert entry.runtime_data.update_interval.total_seconds() == 86400
 
 
-async def test_unknown_capacity_cannot_save_oversized_option(hass, entry, panel):
+async def test_unknown_capacity_cannot_save_oversized_option(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """Apply the same storage bound during Configure as at initial setup."""
     panel.capability.pop("Partitions")
     assert await hass.config_entries.async_reload(entry.entry_id)

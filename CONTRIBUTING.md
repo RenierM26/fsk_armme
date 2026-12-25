@@ -19,7 +19,7 @@ python -m pip install -r requirements-test.txt
 python -m pip check
 python -m ruff check .
 python -m ruff format --check .
-python -m mypy custom_components/fsk_armme
+python -m mypy --strict custom_components/fsk_armme tests
 python -m pylint --disable=all --enable=attribute-defined-outside-init custom_components/fsk_armme
 python -m pytest -q --cov=custom_components.fsk_armme --cov-report=term-missing
 ```
@@ -30,6 +30,11 @@ Run `python -m ruff check --select I --fix .` and `python -m ruff format .`
 to apply these conventions. The focused Pylint check catches attributes
 first assigned during async setup (W0201). Declare these on the class
 when they are only available after discovery.
+
+Run `python -m mypy` from the repository root for the same strict checks.
+Annotate the integration, simulator, fixtures and test helpers. Narrow optional
+Home Assistant results before using them. Keep each `pytest.raises` block
+focused on one operation (Ruff PT012) so a setup error cannot pass the test.
 
 On Windows, create the environment with `py -3.14 -m venv .venv` and activate
 it with `.\.venv\Scripts\Activate.ps1` in PowerShell instead of the first two

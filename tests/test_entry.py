@@ -1,10 +1,16 @@
 """Check setup, the v1 registry contract and request accounting."""
 
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .conftest import Panel, require_state
 
-async def test_entry(hass, entry, panel):
+
+async def test_entry(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """Use HA's actual entity registry, device and service setup."""
     assert entry.unique_id == "TEST-42"
     assert entry.version == 1
@@ -28,11 +34,13 @@ async def test_entry(hass, entry, panel):
     }
     assert len({entity.device_id for entity in entities}) == 1
     assert all(entity.device_id is not None for entity in entities)
-    assert hass.states.get("alarm_control_panel.test_panel_garage").state == "disarmed"
-    assert hass.states.get("binary_sensor.test_panel_front_door").state == "on"
-    assert hass.states.get("switch.test_panel_gate_bypass").state == "on"
-    assert hass.states.get("sensor.test_panel_system_voltage").state == "13.5"
-    assert hass.states.get("sensor.test_panel_sim_2_signal").state in {"0.0", "0"}
+    assert (
+        require_state(hass, "alarm_control_panel.test_panel_garage").state == "disarmed"
+    )
+    assert require_state(hass, "binary_sensor.test_panel_front_door").state == "on"
+    assert require_state(hass, "switch.test_panel_gate_bypass").state == "on"
+    assert require_state(hass, "sensor.test_panel_system_voltage").state == "13.5"
+    assert require_state(hass, "sensor.test_panel_sim_2_signal").state in {"0.0", "0"}
     session = async_get_clientsession(hass)
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert not session.closed

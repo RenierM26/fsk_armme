@@ -9,7 +9,6 @@ from pyfskelec.async_client import AsyncArmMEClient
 from pyfskelec.models import DeviceConfigNames
 
 from homeassistant.config_entries import (
-    ConfigEntry,
     ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
@@ -56,6 +55,7 @@ from .const import (
     DOMAIN,
     MIN_UPDATE_INTERVAL,
 )
+from .coordinator import ArmmeConfigEntry
 from .session_recovery import require_credentials
 
 _SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
@@ -80,11 +80,13 @@ def _partition_choices(count: int, names: Mapping[str, str]) -> list[SelectOptio
 class _PartitionSelector(SelectSelector):
     """Accept integer submissions too; the flow validates bounds with inline errors."""
 
-    def __call__(self, data: Any) -> str:
+    def __call__(self, data: object) -> str:
         return str(data)
 
 
-def _partition_field(choices: list[SelectOptionDict]) -> Any:
+def _partition_field(
+    choices: list[SelectOptionDict],
+) -> probatio.Coerce[str] | _PartitionSelector:
     if not choices:
         return probatio.Coerce(str)
     return _PartitionSelector(
@@ -295,7 +297,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @callback
     def _reconfigure(
-        self, entry: ConfigEntry, updates: dict[str, str]
+        self, entry: ArmmeConfigEntry, updates: dict[str, str]
     ) -> ConfigFlowResult:
         """Apply credentials and confirmation together, never to a newer incident."""
         if (
@@ -336,11 +338,11 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def _credentials(
-        self, entry: ConfigEntry, step: str, user_input: dict[str, Any] | None
+        self, entry: ArmmeConfigEntry, step: str, user_input: dict[str, Any] | None
     ) -> ConfigFlowResult:
         """Do not prefill secrets or switch the existing entry to another panel."""
         errors = {}
-        fields: dict[Any, Any] = {
+        fields: dict[probatio.Required, TextSelector | type[bool]] = {
             probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
             probatio.Required(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
         }
@@ -370,7 +372,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+    def async_get_options_flow(config_entry: ArmmeConfigEntry) -> OptionsFlow:
         """Return the options flow for an existing panel."""
         return ArmmeOptionsFlow()
 
@@ -524,7 +526,9 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 partition = target or current
             seconds = interval if interval is not None else seconds
             com = cache if cache is not None else com
-        fields: dict[Any, Any] = {
+        fields: dict[
+            probatio.Marker, SelectSelector | probatio.Coerce[str] | type[bool]
+        ] = {
             probatio.Required(
                 CONF_PARTITION,
                 default=str(partition) if partition else probatio.UNDEFINED,

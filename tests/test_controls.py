@@ -4,19 +4,26 @@ import asyncio
 
 import pytest
 
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelEntityFeature as Feature,
 )
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+
+from .conftest import Panel, require_state
 
 GARAGE = "alarm_control_panel.test_panel_garage"
 HOUSE = "alarm_control_panel.test_panel_house"
 BYPASS = "switch.test_panel_front_door_bypass"
 
 
-async def command(hass, entity_id, service, **kwargs):
+async def command(
+    hass: HomeAssistant, entity_id: str, service: str, **kwargs: object
+) -> None:
+    """Run a Home Assistant entity service and wait for its state updates."""
     await hass.services.async_call(
-        entity_id.split(".")[0],
+        entity_id.split(".", 1)[0],
         service,
         {"entity_id": entity_id, **kwargs},
         blocking=True,
@@ -32,10 +39,18 @@ async def command(hass, entity_id, service, **kwargs):
         ("alarm_arm_night", "SleepArm", "armed_night"),
     ],
 )
-async def test_verified_modes(hass, entry, panel, service, endpoint, state):
+async def test_verified_modes(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    service: str,
+    endpoint: str,
+    state: str,
+) -> None:
+    """Verify arm and disarm results, partition targeting and code selection."""
     await command(hass, GARAGE, service, code="0099")
-    assert hass.states.get(GARAGE).state == state
-    assert hass.states.get(HOUSE).state == "disarmed"
+    assert require_state(hass, GARAGE).state == state
+    assert require_state(hass, HOUSE).state == "disarmed"
     assert panel.calls[endpoint] == 1
     assert panel.calls["Open"] == panel.calls["Close"] == 2
     assert panel.calls["ZoneStatus"] == 1
@@ -45,17 +60,20 @@ async def test_verified_modes(hass, entry, panel, service, endpoint, state):
     await command(hass, GARAGE, service)
     assert panel.calls[endpoint] == 1
     await command(hass, GARAGE, "alarm_disarm")
-    assert hass.states.get(GARAGE).state == "disarmed"
+    assert require_state(hass, GARAGE).state == "disarmed"
     assert panel.calls["Disarm"] == 1
     assert (
         next(p for name, p in panel.posts if name == "Disarm")["PanelCode"] == "001234"
     )
 
 
-async def test_verified_zone(hass, entry, panel):
+async def test_verified_zone(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Check bypass and restore requests use separate verified sessions."""
     for service, state in [("turn_on", "on"), ("turn_off", "off")]:
         await command(hass, BYPASS, service)
-        assert hass.states.get(BYPASS).state == state
+        assert require_state(hass, BYPASS).state == state
     writes = [p for name, p in panel.posts if name == "ZoneBypass"]
     assert [p["State"] for p in writes] == [True, False]
     assert all(p["ZoneId"] == 1 and p["Partition"] == 2 for p in writes)
@@ -69,8 +87,14 @@ async def test_verified_zone(hass, entry, panel):
     [(GARAGE, "alarm_arm_away", "AwayArm"), (BYPASS, "turn_on", "ZoneBypass")],
 )
 async def test_ambiguous_write_never_replayed(
-    hass, entry, panel, target, service, endpoint
-):
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    target: str,
+    service: str,
+    endpoint: str,
+) -> None:
+    """Refresh uncertain state without repeating the write."""
     panel.fail[endpoint] = (503, {"Message": "private-response"})
     with pytest.raises(HomeAssistantError) as exc:
         await command(hass, target, service)
@@ -78,13 +102,16 @@ async def test_ambiguous_write_never_replayed(
     assert "private-response" not in str(exc.value)
     assert panel.calls[endpoint] == 1
     assert panel.calls["Open"] == panel.calls["Close"] == 2
-    assert hass.states.get(target).state == "unavailable"
+    assert require_state(hass, target).state == "unavailable"
     await entry.runtime_data.async_refresh()
-    assert hass.states.get(target).state in {"disarmed", "off"}
+    assert require_state(hass, target).state in {"disarmed", "off"}
     assert panel.calls[endpoint] == 1
 
 
-async def test_rejection_and_invalid_pin(hass, entry, panel):
+async def test_rejection_and_invalid_pin(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Keep invalid codes local and distinguish a panel refusal."""
     with pytest.raises(ServiceValidationError) as exc:
         await command(hass, GARAGE, "alarm_arm_home", code="not-digits")
     assert exc.value.translation_key == "invalid_code"
@@ -94,22 +121,25 @@ async def test_rejection_and_invalid_pin(hass, entry, panel):
         await command(hass, GARAGE, "alarm_arm_home")
     assert exc.value.translation_key == "rejected"
     assert panel.calls["StayArm"] == 1
-    assert hass.states.get(GARAGE).state == "disarmed"
+    assert require_state(hass, GARAGE).state == "disarmed"
 
 
-async def test_support_and_access(hass, entry, panel):
+async def test_support_and_access(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Require both advertised support and access to the partition."""
     panel.capability.update(SleepArm=False, ZoneBypass=False)
     panel.devices[0]["PartitionAccess"] = [{"Partition": 1}]
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert (
-        hass.states.get(HOUSE).attributes["supported_features"]
+        require_state(hass, HOUSE).attributes["supported_features"]
         == Feature.ARM_HOME | Feature.ARM_AWAY
     )
-    assert hass.states.get(GARAGE).attributes["supported_features"] == 0
+    assert require_state(hass, GARAGE).attributes["supported_features"] == 0
     assert (
         hass.states.get(BYPASS) is None
-        or hass.states.get(BYPASS).state == "unavailable"
+        or require_state(hass, BYPASS).state == "unavailable"
     )
     with pytest.raises(ServiceValidationError):
         await entry.runtime_data.async_set_mode(2, "disarm", None)
@@ -117,13 +147,16 @@ async def test_support_and_access(hass, entry, panel):
     assert panel.calls["Open"] == 2
 
 
-async def test_transaction_drains_before_reload(hass, entry, panel):
+async def test_transaction_drains_before_reload(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Wait for a pending panel transaction before reloading."""
     panel.pause = "Close"
     coordinator = entry.runtime_data
     async with asyncio.timeout(8):
         task = asyncio.create_task(coordinator.async_set_mode(2, "away", None))
         await panel.started.wait()
-        assert hass.states.get(GARAGE).state == "disarmed"
+        assert require_state(hass, GARAGE).state == "disarmed"
         reload_entry = asyncio.create_task(
             hass.config_entries.async_reload(entry.entry_id)
         )
@@ -134,13 +167,16 @@ async def test_transaction_drains_before_reload(hass, entry, panel):
         assert await reload_entry
     assert panel.calls["Open"] == panel.calls["Close"] == 3
     assert panel.calls["AwayArm"] == 1
-    assert hass.states.get(GARAGE).state == "armed_away"
+    assert require_state(hass, GARAGE).state == "armed_away"
     with pytest.raises(HomeAssistantError):
         await coordinator.async_set_mode(2, "disarm", None)
     assert panel.calls["Disarm"] == 0
 
 
-async def test_auth_error_on_write(hass, entry, panel):
+async def test_auth_error_on_write(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Request reauthentication after a command encounters an auth failure."""
     panel.fail["AwayArm"] = (401, {})
     with pytest.raises(HomeAssistantError) as exc:
         await command(hass, GARAGE, "alarm_arm_away")
@@ -152,7 +188,10 @@ async def test_auth_error_on_write(hass, entry, panel):
     assert len(flows) == 1 and flows[0]["context"]["source"] == "reauth"
 
 
-async def test_cancelled_write_needs_fresh_observation(hass, entry, panel):
+async def test_cancelled_write_needs_fresh_observation(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Require a fresh read after cancellation without replaying the write."""
     panel.pause = "AwayArm"
     async with asyncio.timeout(8):
         task = asyncio.create_task(entry.runtime_data.async_set_mode(2, "away", None))
@@ -163,17 +202,20 @@ async def test_cancelled_write_needs_fresh_observation(hass, entry, panel):
         panel.resume.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-    assert hass.states.get(GARAGE).state == "unavailable"
+    assert require_state(hass, GARAGE).state == "unavailable"
     assert panel.calls["Open"] == panel.calls["Close"] == 2
     await entry.runtime_data.async_refresh()
-    assert hass.states.get(GARAGE).state == "armed_away"
+    assert require_state(hass, GARAGE).state == "armed_away"
     assert panel.calls["AwayArm"] == 1
 
 
-async def test_partial_command_does_not_defer_full_poll(hass, entry, panel):
+async def test_partial_command_does_not_defer_full_poll(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Do not reschedule the full refresh after a partial command result."""
     coordinator = entry.runtime_data
     before = coordinator._unsub_refresh
     assert before is not None
     await command(hass, GARAGE, "alarm_arm_night")
     assert coordinator._unsub_refresh is before
-    assert hass.states.get(GARAGE).state == "armed_night"
+    assert require_state(hass, GARAGE).state == "armed_night"

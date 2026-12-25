@@ -1,14 +1,13 @@
 """ArmME client construction and validation shared by setup and discovery."""
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import ClientSession
 from pyfskelec import DeviceSummary
 from pyfskelec.async_client import AsyncArmMEClient
 from pyfskelec.models import DeviceConfigNames
 
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -19,6 +18,9 @@ from .const import (
     CONF_PARTITION,
     DEFAULT_PARTITION,
 )
+
+if TYPE_CHECKING:
+    from .coordinator import ArmmeConfigEntry
 
 
 def whole_number(value: object) -> int | None:
@@ -41,7 +43,7 @@ def partition_number(value: object, limit: int = 0) -> int | None:
     return number if not limit or number <= limit else None
 
 
-def configured_partition(entry: ConfigEntry) -> int | None:
+def configured_partition(entry: ArmmeConfigEntry) -> int | None:
     """Retain the data-only v1 fallback without guessing an invalid saved target."""
     return partition_number(
         entry.options.get(

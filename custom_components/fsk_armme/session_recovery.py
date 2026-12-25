@@ -2,21 +2,25 @@
 
 from datetime import datetime
 from time import time
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HassJob, HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later
 
 from .const import CONF_OPEN_REJECTED, CONF_SESSION_UNCONFIRMED, DOMAIN
 
+if TYPE_CHECKING:
+    from .coordinator import ArmmeConfigEntry
+
 # Escalate a persistent runtime failure to the entry's setup error in HA.
 # This is NOT a session lifetime. Neither the clock nor a reload permits Open.
 _REVIEW_DELAY = 5 * 60
 
 
-def blocked_reason(entry: ConfigEntry) -> str | None:
+def blocked_reason(entry: ArmmeConfigEntry) -> str | None:
     """Check before creating a client, polling or issuing a command."""
     if entry.data.get(CONF_SESSION_UNCONFIRMED):
         return "session"
@@ -26,7 +30,9 @@ def blocked_reason(entry: ConfigEntry) -> str | None:
 
 
 @callback
-def async_report_block(hass: HomeAssistant, entry: ConfigEntry, reason: str) -> None:
+def async_report_block(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, reason: str
+) -> None:
     """Surface persistent guards, not transient network or account errors."""
     if hass.config_entries.async_get_entry(entry.entry_id) is not entry:
         return
@@ -44,12 +50,12 @@ def async_report_block(hass: HomeAssistant, entry: ConfigEntry, reason: str) -> 
 
 
 @callback
-def async_clear_block(hass: HomeAssistant, entry: ConfigEntry) -> None:
+def async_clear_block(hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
     """Clear only after a fresh snapshot and confirmed Close."""
     ir.async_delete_issue(hass, DOMAIN, f"access_{entry.entry_id}")
 
 
-def require_credentials(entry: ConfigEntry) -> bool:
+def require_credentials(entry: ArmmeConfigEntry) -> bool:
     """Never offer stored credentials after rejection or a legacy timed retry."""
     guard = entry.data.get(CONF_SESSION_UNCONFIRMED)
     return (
@@ -62,7 +68,7 @@ def require_credentials(entry: ConfigEntry) -> bool:
 
 @callback
 def defer_session(
-    hass: HomeAssistant, entry: ConfigEntry, *, rejected: bool = False
+    hass: HomeAssistant, entry: ArmmeConfigEntry, *, rejected: bool = False
 ) -> None:
     """Persist the block under the transaction lock, including during unload."""
     key = CONF_OPEN_REJECTED if rejected else CONF_SESSION_UNCONFIRMED

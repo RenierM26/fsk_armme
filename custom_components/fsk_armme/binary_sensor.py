@@ -191,7 +191,8 @@ class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):
             and not row.ac_fail_reported
         ):
             return None
-        return getattr(row, self._field)
+        value = getattr(row, self._field)
+        return value if isinstance(value, bool) else None
 
 
 class ArmmeComBinarySensor(ArmmeEntity, BinarySensorEntity):

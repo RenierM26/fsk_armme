@@ -2,12 +2,16 @@
 
 import pytest
 
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from custom_components.fsk_armme.diagnostics import async_get_config_entry_diagnostics
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 
+from .conftest import Panel, require_state
 
-def _switches(hass, entry):
+
+def _switches(hass: HomeAssistant, entry: ArmmeConfigEntry) -> dict[str, str]:
     registry = er.async_get(hass)
     return {
         item.unique_id: item.entity_id
@@ -25,7 +29,13 @@ def _switches(hass, entry):
         ("Partitions", "partition_not_controllable"),
     ],
 )
-async def test_incomplete_capability_discovery(hass, entry, panel, missing, reason):
+async def test_incomplete_capability_discovery(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    missing: str,
+    reason: str,
+) -> None:
     """Even a zone first seen with incomplete metadata must get a stable entity."""
     panel.capability.pop(missing)
     panel.capability["ZonePartitionStatus"] = True
@@ -37,7 +47,7 @@ async def test_incomplete_capability_discovery(hass, entry, panel, missing, reas
     ids = _switches(hass, entry)
     assert len(ids) == 3
     zone3 = ids["TEST-42-zone-3-bypass"]
-    assert hass.states.get(zone3).state == "unavailable"
+    assert require_state(hass, zone3).state == "unavailable"
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert diag["bypass"]["blocked_reason"] == reason
     opens = panel.calls["Open"]
@@ -49,10 +59,12 @@ async def test_incomplete_capability_discovery(hass, entry, panel, missing, reas
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert _switches(hass, entry) == ids
-    assert hass.states.get(zone3).state == "off"
+    assert require_state(hass, zone3).state == "off"
 
 
-async def test_all_64_zones_discovered_and_addressed(hass, entry, panel):
+async def test_all_64_zones_discovered_and_addressed(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """Use a full sized zone list with late rows and no extra configured names."""
     panel.capability.update(Zones=64, Partitions=8, ZoneBypass=1, ZoneStatus=1)
     panel.zones = []
@@ -64,13 +76,13 @@ async def test_all_64_zones_discovered_and_addressed(hass, entry, panel):
     await hass.async_block_till_done()
     ids = _switches(hass, entry)
     assert len(ids) == 64
-    assert hass.states.get(ids["TEST-42-zone-1-bypass"]).state == "on"
+    assert require_state(hass, ids["TEST-42-zone-1-bypass"]).state == "on"
     target = ids["TEST-42-zone-64-bypass"]
-    assert hass.states.get(target).state == "off"
+    assert require_state(hass, target).state == "off"
     await hass.services.async_call(
         "switch", "turn_on", {"entity_id": target}, blocking=True
     )
-    assert hass.states.get(target).state == "on"
+    assert require_state(hass, target).state == "on"
     assert [
         (payload["Partition"], payload["ZoneId"])
         for name, payload in panel.posts
@@ -82,13 +94,16 @@ async def test_all_64_zones_discovered_and_addressed(hass, entry, panel):
     assert diag["bypass"]["controllable_zones"] == 64
 
 
-async def test_short_zone_count_does_not_drop_extra_rows(hass, entry, panel):
+async def test_short_zone_count_does_not_drop_extra_rows(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Report zones beyond the control limit without offering bypass writes."""
     panel.capability["Zones"] = 1
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     ids = _switches(hass, entry)
-    assert hass.states.get(ids["TEST-42-zone-1-bypass"]).state == "off"
-    assert hass.states.get(ids["TEST-42-zone-2-bypass"]).state == "unavailable"
+    assert require_state(hass, ids["TEST-42-zone-1-bypass"]).state == "off"
+    assert require_state(hass, ids["TEST-42-zone-2-bypass"]).state == "unavailable"
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert diag["bypass"]["controllable_zones"] == 1
     with pytest.raises(ServiceValidationError):
@@ -96,7 +111,9 @@ async def test_short_zone_count_does_not_drop_extra_rows(hass, entry, panel):
     assert panel.calls["ZoneBypass"] == 0
 
 
-async def test_panel_wide_bypass(hass, entry, panel):
+async def test_panel_wide_bypass(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """A panel-wide account must get working controls on the selected partition."""
     panel.devices[0]["PartitionAccess"] = [{"Partition": -1, "Role": 1}]
     panel.capability.update(
@@ -123,7 +140,7 @@ async def test_panel_wide_bypass(hass, entry, panel):
     assert diag["bypass"]["controllable_zones"] == 64
     for number in range(1, 65):
         switch = ids[f"TEST-42-zone-{number}-bypass"]
-        assert hass.states.get(switch).state == ("on" if number == 1 else "off")
+        assert require_state(hass, switch).state == ("on" if number == 1 else "off")
 
     assert panel.calls["ZoneBypass"] == 0
     target = ids["TEST-42-zone-64-bypass"]
@@ -131,7 +148,7 @@ async def test_panel_wide_bypass(hass, entry, panel):
         await hass.services.async_call(
             "switch", service, {"entity_id": target}, blocking=True
         )
-        assert hass.states.get(target).state == state
+        assert require_state(hass, target).state == state
     assert [
         (payload["Partition"], payload["ZoneId"], payload["State"])
         for name, payload in panel.posts
@@ -143,7 +160,7 @@ async def test_panel_wide_bypass(hass, entry, panel):
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert _switches(hass, entry) == ids
-    assert all(hass.states.get(eid).state == "unavailable" for eid in ids.values())
+    assert all(require_state(hass, eid).state == "unavailable" for eid in ids.values())
     opens = panel.calls["Open"]
     with pytest.raises(ServiceValidationError):
         await entry.runtime_data.async_set_bypass(64, True)
@@ -161,8 +178,13 @@ async def test_panel_wide_bypass(hass, entry, panel):
     ],
 )
 async def test_bypass_partition_blocker(
-    hass, entry, panel, device_changes, cap_changes, reason
-):
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    device_changes: dict[str, object],
+    cap_changes: dict[str, int],
+    reason: str,
+) -> None:
     """Report the specific prerequisite, never an account's raw access list."""
     panel.devices[0].update(PartitionAccess=[{"Partition": -1, "Role": 1}])
     panel.devices[0].update(device_changes)
@@ -174,7 +196,7 @@ async def test_bypass_partition_blocker(
     assert diag["bypass"]["blocked_reason"] == reason
     assert diag["bypass"]["controllable_zones"] == 0
     assert "PartitionAccess" not in str(diag)
-    assert hass.states.get("switch.test_panel_gate_bypass").state == "unavailable"
+    assert require_state(hass, "switch.test_panel_gate_bypass").state == "unavailable"
     opens = panel.calls["Open"]
     with pytest.raises(ServiceValidationError):
         await entry.runtime_data.async_set_bypass(1, True)

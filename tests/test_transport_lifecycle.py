@@ -2,21 +2,45 @@
 
 import asyncio
 
-from custom_components.fsk_armme import transport
-from homeassistant.config_entries import ConfigEntryState
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+import aiohttp
+import pytest
 
+from custom_components.fsk_armme import transport
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import (
+    async_create_clientsession,
+    async_get_clientsession,
+)
+
+from .conftest import Panel
 from .test_connectivity import fail_connections
 
 
-async def test_failed_setup_releases_each_session(hass, entry, panel, monkeypatch):
+def _assert_session_open(session: aiohttp.ClientSession) -> None:
+    """The current session must still have a live connector."""
+    assert not session.closed
+    assert session.connector is not None
+    assert not session.connector.closed
+
+
+async def test_failed_setup_releases_each_session(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Core must detach every failed attempt, not just the last one at shutdown."""
     shared = async_get_clientsession(hass)
     sessions = [entry.runtime_data._transport.session]
-    create_session = transport.async_create_clientsession
 
-    def record_session(*args, **kwargs):
-        session = create_session(*args, **kwargs)
+    def record_session(
+        hass: HomeAssistant, *, auto_cleanup: bool, cookie_jar: aiohttp.DummyCookieJar
+    ) -> aiohttp.ClientSession:
+        session = async_create_clientsession(
+            hass, auto_cleanup=auto_cleanup, cookie_jar=cookie_jar
+        )
         assert session is not shared and session.connector is shared.connector
         sessions.append(session)
         return session
@@ -28,19 +52,22 @@ async def test_failed_setup_releases_each_session(hass, entry, panel, monkeypatc
         assert entry.state is ConfigEntryState.SETUP_RETRY
         assert len(sessions) == attempt + 1
         assert all(s.closed and s.connector is None for s in sessions)
-        assert not shared.closed and not shared.connector.closed
+        _assert_session_open(shared)
 
     assert await hass.config_entries.async_reload(entry.entry_id)
-    assert not sessions[-1].closed
+    _assert_session_open(sessions[-1])
     assert panel.calls["Open"] == panel.calls["Close"] == 2
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert all(s.closed for s in sessions)
-    assert not shared.closed and not shared.connector.closed
+    _assert_session_open(shared)
 
 
 async def test_unload_detaches_only_after_close_settles(
-    hass, entry, panel, monkeypatch
-):
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Allow one in-flight Close to finish before Core detaches the session."""
     coordinator = entry.runtime_data
     session = coordinator._transport.session
@@ -48,10 +75,10 @@ async def test_unload_detaches_only_after_close_settles(
     draining = asyncio.Event()
     drain = coordinator.async_drain
 
-    async def observe_drain():
+    async def observe_drain() -> None:
         draining.set()
         await drain()
-        assert not session.closed
+        _assert_session_open(session)
 
     monkeypatch.setattr(coordinator, "async_drain", observe_drain)
     panel.pause = "Close"
@@ -63,7 +90,8 @@ async def test_unload_detaches_only_after_close_settles(
                 hass.config_entries.async_unload(entry.entry_id)
             )
             await draining.wait()
-            assert not session.closed and not unload.done()
+            _assert_session_open(session)
+            assert not unload.done()
         finally:
             panel.resume.set()
         await poll
@@ -71,4 +99,4 @@ async def test_unload_detaches_only_after_close_settles(
 
     assert panel.calls["Open"] == panel.calls["Close"] == 2
     assert session.closed and session.connector is None
-    assert not shared.closed and not shared.connector.closed
+    _assert_session_open(shared)

@@ -4,13 +4,16 @@ import json
 
 import pytest
 
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
+from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
+from .conftest import Panel
 from .test_partition_options import fields
 from .test_rediscovery import reconnect
 
 
-def rename_first(panel):
+def rename_first(panel: Panel) -> None:
     """Change only the first partition's label in the next discovery response."""
     panel.fail["GetDeviceProperties"] = (
         200,
@@ -31,13 +34,20 @@ def rename_first(panel):
     [{"partition": "1"}, {"partition": "01"}, {"extra_partitions": ["1"]}],
     ids=["primary", "numeric-alias", "additional"],
 )
-async def test_selected_label_changed(hass, entry, panel, monkeypatch, selection):
+async def test_selected_label_changed(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
+    selection: dict[str, str | list[str]],
+) -> None:
     """A selected label must still match, even on a retry after a validation error."""
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)
     retry = await options.async_configure(
         form["flow_id"], {"communicator_interval": "-1"}
     )
+    assert retry["errors"] is not None
     assert "communicator_interval" in retry["errors"]
     for key in ("partition", "extra_partitions"):
         assert (
@@ -59,13 +69,19 @@ async def test_selected_label_changed(hass, entry, panel, monkeypatch, selection
 
 
 @pytest.mark.parametrize("change", ["unknown_limit", "extra_access"])
-async def test_selected_choice_disappeared(hass, entry, panel, monkeypatch, change):
+async def test_selected_choice_disappeared(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
     """An old dropdown selection cannot be carried into a different selector."""
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)
     if change == "unknown_limit":
         panel.capability.pop("Partitions")
-        selection = {"partition": "1"}
+        selection: dict[str, str | list[str]] = {"partition": "1"}
     else:
         panel.devices[0]["PartitionAccess"] = [{"Partition": 2}]
         selection = {"extra_partitions": ["1"]}
@@ -78,7 +94,12 @@ async def test_selected_choice_disappeared(hass, entry, panel, monkeypatch, chan
     assert panel.calls == before
 
 
-async def test_unrelated_label_change_allows_save(hass, entry, panel, monkeypatch):
+async def test_unrelated_label_change_allows_save(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """An unchanged selection remains valid across an unrelated rename and reload."""
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)
@@ -90,7 +111,12 @@ async def test_unrelated_label_change_allows_save(hass, entry, panel, monkeypatc
     assert entry.runtime_data.read_only and entry.runtime_data.partition == 2
 
 
-async def test_retry_uses_redisplayed_labels(hass, entry, panel, monkeypatch):
+async def test_retry_uses_redisplayed_labels(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A validation retry lets the user choose from the labels now on screen."""
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)

@@ -5,13 +5,20 @@ import asyncio
 import pytest
 
 from custom_components.fsk_armme.const import DOMAIN
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntryState
+from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 
+from .conftest import Panel, assert_entry_state
+
 
 @pytest.mark.parametrize("stage", ["Open", "Close"])
-async def test_poll_failure_survives_reload_until_confirmed(hass, entry, panel, stage):
+async def test_poll_failure_survives_reload_until_confirmed(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, stage: str
+) -> None:
+    """Retain the session block across reloads until explicit confirmation."""
     panel.fail[stage] = (503, {})
     await entry.runtime_data.async_refresh()
     assert not entry.runtime_data.last_update_success
@@ -19,7 +26,7 @@ async def test_poll_failure_survives_reload_until_confirmed(hass, entry, panel, 
     panel.fail.clear()
     await entry.runtime_data.async_refresh()
     assert not await hass.config_entries.async_reload(entry.entry_id)
-    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert_entry_state(entry, ConfigEntryState.SETUP_ERROR)
     assert not await hass.config_entries.async_reload(entry.entry_id)
     assert panel.calls["Open"] == opens
     flow = hass.config_entries.flow
@@ -33,12 +40,15 @@ async def test_poll_failure_survives_reload_until_confirmed(hass, entry, panel, 
     result = await flow.async_configure(form["flow_id"], {"session_ended": True})
     assert result["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
-    assert entry.state is ConfigEntryState.LOADED
+    assert_entry_state(entry, ConfigEntryState.LOADED)
     assert panel.calls["Open"] == opens + 1
     assert entry.data["panel_code"] == "001234"
 
 
-async def test_command_close_blocks_setup_after_bypass(hass, entry, panel):
+async def test_command_close_blocks_setup_after_bypass(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Prevent setup after an unconfirmed Close on a bypass transaction."""
     panel.fail["Close"] = (503, {})
     with pytest.raises(HomeAssistantError) as exc:
         await entry.runtime_data.async_set_bypass(1, True)
@@ -52,8 +62,12 @@ async def test_command_close_blocks_setup_after_bypass(hass, entry, panel):
 @pytest.mark.parametrize("command", [True, False], ids=["write", "poll"])
 @pytest.mark.parametrize("stage", ["Open", "Close"])
 async def test_cancelled_transaction_cannot_clear_failed_cleanup(
-    hass, entry, panel, command, stage
-):
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    command: bool,
+    stage: str,
+) -> None:
     """Do not let CancelledError conceal a pending panel session at reload."""
     panel.pause = stage
     panel.fail[stage] = (503, {})
@@ -73,6 +87,6 @@ async def test_cancelled_transaction_cannot_clear_failed_cleanup(
         assert not coordinator.last_update_success
         panel.fail.clear()
         assert not await hass.config_entries.async_reload(entry.entry_id)
-    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert_entry_state(entry, ConfigEntryState.SETUP_ERROR)
     assert panel.calls["Open"] == 2
     assert panel.calls["AwayArm"] == int(command and stage == "Close")
