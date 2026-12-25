@@ -3,10 +3,14 @@
 import asyncio
 
 import pytest
+
+from custom_components.fsk_armme.const import (
+    CONF_OPEN_REJECTED,
+    CONF_SESSION_UNCONFIRMED,
+    DOMAIN,
+)
 from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
-
-from custom_components.fsk_armme.const import CONF_OPEN_REJECTED, CONF_SESSION_UNCONFIRMED, DOMAIN
 
 from .conftest import PANEL, USER
 
@@ -47,7 +51,9 @@ async def test_cancelled_pin_override(hass, entry, panel, pin):
 
 @pytest.mark.parametrize("stage", ["refused", "Open", "Close"])
 @pytest.mark.parametrize("command", [False, True], ids=["poll", "command"])
-async def test_reconfigure_during_cancelled_transaction(hass, entry, panel, stage, command):
+async def test_reconfigure_during_cancelled_transaction(
+    hass, entry, panel, stage, command
+):
     """A replacement PIN supersedes a refusal, never an uncertain device session."""
     flow = hass.config_entries.flow
     form = await flow.async_init(
@@ -62,7 +68,9 @@ async def test_reconfigure_during_cancelled_transaction(hass, entry, panel, stag
     coordinator = entry.runtime_data
     async with asyncio.timeout(8):
         task = asyncio.create_task(
-            coordinator.async_set_bypass(1, True) if command else coordinator.async_refresh()
+            coordinator.async_set_bypass(1, True)
+            if command
+            else coordinator.async_refresh()
         )
         await panel.started.wait()
         saved = await flow.async_configure(

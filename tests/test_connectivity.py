@@ -1,17 +1,21 @@
 """Distinguish an unreachable ArmME host from a lost session acknowledgement."""
 
 import asyncio
-import socket
 from datetime import timedelta
+import socket
 
 import aiohttp
+from pyfskelec import async_client
 import pytest
+
+from custom_components.fsk_armme.const import (
+    CONF_OPEN_REJECTED,
+    CONF_SESSION_UNCONFIRMED,
+    DOMAIN,
+)
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
-from pyfskelec import async_client
-
-from custom_components.fsk_armme.const import CONF_OPEN_REJECTED, CONF_SESSION_UNCONFIRMED, DOMAIN
 
 from .test_monitoring import configure, sensor
 from .test_polling import GARAGE
@@ -26,7 +30,9 @@ def fail_connections(monkeypatch, endpoint, count):
         if req.url.path == f"/api/DeviceConnection/{endpoint}":
             attempts.append(endpoint)
             if len(attempts) <= count:
-                raise aiohttp.ClientConnectorError(req.connection_key, OSError("offline"))
+                raise aiohttp.ClientConnectorError(
+                    req.connection_key, OSError("offline")
+                )
         return await original(self, req, *args, **kwargs)
 
     monkeypatch.setattr(aiohttp.BaseConnector, "connect", connect)
@@ -39,7 +45,9 @@ async def test_unreachable_host_recovers_on_poll(hass, entry, panel, monkeypatch
     with socket.socket() as offline, monkeypatch.context() as patch:
         offline.bind(("127.0.0.1", 0))
         patch.setattr(
-            async_client, "DEFAULT_BASE_URL", f"http://127.0.0.1:{offline.getsockname()[1]}"
+            async_client,
+            "DEFAULT_BASE_URL",
+            f"http://127.0.0.1:{offline.getsockname()[1]}",
         )
         for _ in range(2):
             await coordinator.async_refresh()
@@ -55,7 +63,9 @@ async def test_unreachable_host_recovers_on_poll(hass, entry, panel, monkeypatch
 
 
 @pytest.mark.parametrize("stage", ["token", "capability", "extra"])
-async def test_rediscovery_after_failed_preparation(hass, entry, panel, monkeypatch, stage):
+async def test_rediscovery_after_failed_preparation(
+    hass, entry, panel, monkeypatch, stage
+):
     """Re-read discovery data before the next session, including in multi-partition polls."""
     if stage == "extra":
         await configure(hass, entry, extra_partitions=["1"])
@@ -162,7 +172,9 @@ async def test_close_connects_once_link_returns(hass, entry, panel, monkeypatch)
     assert entry.runtime_data.last_update_success
 
 
-async def test_outage_during_status_read_recovers_after_cleanup(hass, entry, panel, monkeypatch):
+async def test_outage_during_status_read_recovers_after_cleanup(
+    hass, entry, panel, monkeypatch
+):
     """A failed read plus failed socket acquisition for Close can recover safely."""
     monkeypatch.setattr(async_client, "_CLOSE_DELAYS", (0,))
     fail_connections(monkeypatch, "Close", 1)
@@ -178,7 +190,9 @@ async def test_outage_during_status_read_recovers_after_cleanup(hass, entry, pan
 
 
 @pytest.mark.parametrize("endpoint", ["Open", "Close"])
-async def test_reply_lost_after_dispatch_stays_blocked(hass, entry, panel, monkeypatch, endpoint):
+async def test_reply_lost_after_dispatch_stays_blocked(
+    hass, entry, panel, monkeypatch, endpoint
+):
     """A closed socket after the POST arrived is not proof of non-delivery."""
     original = aiohttp.ClientResponse.start
 
@@ -201,7 +215,9 @@ async def test_reply_lost_after_dispatch_stays_blocked(hass, entry, panel, monke
     assert panel.calls == before
 
 
-async def test_scheduled_poll_reconnects_without_reload(hass, entry, panel, monkeypatch):
+async def test_scheduled_poll_reconnects_without_reload(
+    hass, entry, panel, monkeypatch
+):
     """Let Core do the next poll without pressing retry or calling refresh again."""
     coordinator = entry.runtime_data
     coordinator.update_interval = timedelta(seconds=2)
@@ -221,7 +237,9 @@ async def test_scheduled_poll_reconnects_without_reload(hass, entry, panel, monk
     assert panel.calls["Open"] == panel.calls["Close"] == 2
 
 
-async def test_setup_timer_reconnects_without_user_action(hass, entry, panel, monkeypatch):
+async def test_setup_timer_reconnects_without_user_action(
+    hass, entry, panel, monkeypatch
+):
     """Let the real ConfigEntryNotReady retry run after a refused connection."""
     fail_connections(monkeypatch, "Open", 1)
     assert not await hass.config_entries.async_reload(entry.entry_id)
@@ -262,7 +280,9 @@ async def test_reconnect_rechecks_identity_and_refusal(hass, entry, panel, monke
     assert not coordinator.last_update_success
 
 
-@pytest.mark.parametrize("before_send", [True, False], ids=["connecting", "waiting_for_reply"])
+@pytest.mark.parametrize(
+    "before_send", [True, False], ids=["connecting", "waiting_for_reply"]
+)
 async def test_total_timeout_requires_connection_evidence(
     hass, entry, panel, monkeypatch, before_send
 ):
@@ -343,17 +363,25 @@ async def test_command_and_close_are_each_sent_once(hass, entry, panel, monkeypa
     assert CONF_SESSION_UNCONFIRMED not in entry.data
 
 
-async def test_extra_reconnect_preserves_monitoring_options(hass, entry, panel, monkeypatch):
+async def test_extra_reconnect_preserves_monitoring_options(
+    hass, entry, panel, monkeypatch
+):
     """Losing the first connection stops the batch without raising a Repair."""
-    await configure(hass, entry, extra_partitions=["1"], read_only=True, communicator_interval=0)
+    await configure(
+        hass, entry, extra_partitions=["1"], read_only=True, communicator_interval=0
+    )
     coordinator = entry.runtime_data
     other = sensor(hass, "partition-1-zone-1")
     panel.calls.clear()
     fail_connections(monkeypatch, "Open", 1)
     await coordinator.async_refresh()
-    assert hass.states.get(other).state == hass.states.get(GARAGE).state == "unavailable"
+    assert (
+        hass.states.get(other).state == hass.states.get(GARAGE).state == "unavailable"
+    )
     assert panel.calls["Open"] == 0
-    assert ir.async_get(hass).async_get_issue(DOMAIN, f"access_{entry.entry_id}") is None
+    assert (
+        ir.async_get(hass).async_get_issue(DOMAIN, f"access_{entry.entry_id}") is None
+    )
 
     await coordinator.async_refresh()
     assert coordinator.partition == 2 and coordinator.extra_partitions == (1,)
@@ -400,7 +428,9 @@ async def test_access_change_during_optional_read_stops_batch(hass, entry, panel
     assert panel.calls["Open"] == panel.calls["Close"] == 2
 
 
-async def test_lost_close_after_reconnect_reports_repair(hass, entry, panel, monkeypatch):
+async def test_lost_close_after_reconnect_reports_repair(
+    hass, entry, panel, monkeypatch
+):
     """A pre-connect failure must not excuse the next transaction's lost Close."""
     await configure(hass, entry, extra_partitions=["1"])
     panel.calls.clear()
@@ -426,7 +456,9 @@ async def test_pin_change_during_reconnect_stops_open(hass, entry, panel, monkey
         poll = asyncio.create_task(coordinator.async_refresh())
         try:
             await panel.started.wait()
-            hass.config_entries.async_update_entry(entry, data={**entry.data, "panel_code": "0099"})
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, "panel_code": "0099"}
+            )
         finally:
             panel.resume.set()
         await poll

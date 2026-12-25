@@ -3,10 +3,18 @@
 import asyncio
 
 import pytest
-from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_RECONFIGURE, ConfigEntryState
-from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.fsk_armme.const import CONF_OPEN_REJECTED, CONF_SESSION_UNCONFIRMED, DOMAIN
+from custom_components.fsk_armme.const import (
+    CONF_OPEN_REJECTED,
+    CONF_SESSION_UNCONFIRMED,
+    DOMAIN,
+)
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    SOURCE_RECONFIGURE,
+    ConfigEntryState,
+)
+from homeassistant.exceptions import HomeAssistantError
 
 from .conftest import PANEL, USER
 
@@ -33,7 +41,9 @@ async def test_confirmed_retry_rejected_needs_corrected_pin(hass, entry, panel):
     flow = hass.config_entries.flow
     form = await reconfigure(hass, entry)
     assert form["step_id"] == "confirm_session"
-    await flow.async_configure(form["flow_id"], {"session_ended": True, "panel_code": "0077"})
+    await flow.async_configure(
+        form["flow_id"], {"session_ended": True, "panel_code": "0077"}
+    )
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_ERROR
     assert entry.data[CONF_OPEN_REJECTED]
@@ -45,7 +55,9 @@ async def test_confirmed_retry_rejected_needs_corrected_pin(hass, entry, panel):
     form = await reconfigure(hass, entry)
     assert form["step_id"] == "reconfigure"
     assert "0077" not in repr(form["data_schema"])
-    result = await flow.async_configure(form["flow_id"], dict(CREDENTIALS, panel_code="x"))
+    result = await flow.async_configure(
+        form["flow_id"], dict(CREDENTIALS, panel_code="x")
+    )
     assert result["errors"] == {"panel_code": "invalid_code"}
     assert entry.data[CONF_OPEN_REJECTED]
     assert panel.calls == before
@@ -53,7 +65,12 @@ async def test_confirmed_retry_rejected_needs_corrected_pin(hass, entry, panel):
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
     assert CONF_OPEN_REJECTED not in entry.data
-    assert open_codes(panel) == [PANEL["panel_code"], PANEL["panel_code"], "0077", "0089"]
+    assert open_codes(panel) == [
+        PANEL["panel_code"],
+        PANEL["panel_code"],
+        "0077",
+        "0089",
+    ]
 
 
 async def test_runtime_open_rejection_stops_polls_and_commands(hass, entry, panel):
@@ -108,7 +125,9 @@ async def test_reauth_does_not_confirm_session(hass, entry, panel):
     panel.fail.clear()
     flow = hass.config_entries.flow
     form = await flow.async_init(
-        DOMAIN, context={"source": SOURCE_REAUTH, "entry_id": entry.entry_id}, data=entry.data
+        DOMAIN,
+        context={"source": SOURCE_REAUTH, "entry_id": entry.entry_id},
+        data=entry.data,
     )
     await flow.async_configure(form["flow_id"], CREDENTIALS)
     await hass.async_block_till_done()
@@ -136,7 +155,9 @@ async def test_stale_credentials_cannot_confirm_during_discovery(hass, entry, pa
     assert panel.calls["Open"] == 2
 
 
-async def test_poll_cancelled_behind_command_does_not_claim_its_session(hass, entry, panel):
+async def test_poll_cancelled_behind_command_does_not_claim_its_session(
+    hass, entry, panel
+):
     """Publish unavailability even if cancellation happens before acquiring the lock."""
     coordinator = entry.runtime_data
     panel.pause = "Close"
@@ -157,7 +178,9 @@ async def test_poll_cancelled_behind_command_does_not_claim_its_session(hass, en
     assert hass.states.get(GARAGE).state == "armed_away"
 
 
-async def test_cleanly_cancelled_poll_publishes_until_next_good_read(hass, entry, panel):
+async def test_cleanly_cancelled_poll_publishes_until_next_good_read(
+    hass, entry, panel
+):
     """Do not leave a cancelled poll looking like a current disarmed reading."""
     coordinator = entry.runtime_data
     panel.pause = "Close"

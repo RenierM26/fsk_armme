@@ -23,9 +23,12 @@ class ArmmeEntity(CoordinatorEntity[ArmmeDataUpdateCoordinator]):
         *,
         name: str | None = None,
     ) -> None:
+        """Associate the entity with its panel and stable identifier."""
         super().__init__(coordinator)
         device = coordinator.device
-        serial = coordinator.entry.unique_id or device.serial_no or str(device.device_id)
+        serial = (
+            coordinator.entry.unique_id or device.serial_no or str(device.device_id)
+        )
         self._attr_unique_id = f"{serial}-{suffix}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, serial)},

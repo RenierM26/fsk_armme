@@ -1,6 +1,7 @@
 """Isolate the coordinator's HTTP session on Home Assistant's connection pool."""
 
 import aiohttp
+
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 

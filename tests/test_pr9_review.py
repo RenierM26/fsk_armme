@@ -6,17 +6,16 @@ Run from the integration repository with the usual test dependencies:
 Each test asserts the desired behavior. The last case also fails on 0.2.0.
 """
 
-import json
 from contextlib import suppress
+import json
 
+from custom_components.fsk_armme.const import DOMAIN
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
-
-from custom_components.fsk_armme.const import DOMAIN
-from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 
 from .conftest import PANEL, USER, Panel
 from .test_config_flow import user_flow
@@ -37,7 +36,9 @@ async def test_stale_form_keeps_read_only(
     assert entry.runtime_data.read_only
     assert entry.runtime_data.partition == 1
 
-    await options.async_configure(old["flow_id"], dict(defaults, communicator_interval="60"))
+    await options.async_configure(
+        old["flow_id"], dict(defaults, communicator_interval="60")
+    )
     await hass.async_block_till_done()
     with suppress(HomeAssistantError):
         await command(hass, BYPASS, "turn_on")
@@ -56,7 +57,8 @@ async def test_repair_for_distinct_incident_is_visible(
     issue = next(
         issue
         for issue in registry.issues.values()
-        if issue.config_entry_id == entry.entry_id and issue.translation_key == "open_rejected"
+        if issue.config_entry_id == entry.entry_id
+        and issue.translation_key == "open_rejected"
     )
     registry.async_ignore(DOMAIN, issue.issue_id, True)
 
@@ -77,13 +79,16 @@ async def test_repair_for_distinct_incident_is_visible(
     current = next(
         issue
         for issue in registry.issues.values()
-        if issue.config_entry_id == entry.entry_id and issue.translation_key == "session"
+        if issue.config_entry_id == entry.entry_id
+        and issue.translation_key == "session"
     )
     assert current.active
     assert current.dismissed_version is None
 
 
-async def test_options_ignore_another_panels_names(hass: HomeAssistant, panel: Panel) -> None:
+async def test_options_ignore_another_panels_names(
+    hass: HomeAssistant, panel: Panel
+) -> None:
     """Use the same identity check in Configure as in initial setup."""
     panel.fail["GetDeviceProperties"] = (
         200,

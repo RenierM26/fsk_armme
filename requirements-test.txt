@@ -5,4 +5,5 @@ pytest>=9
 pytest-asyncio>=1
 pytest-cov>=7
 ruff==0.17.8
+pylint==4.2.0
 mypy==2.5.0

@@ -3,6 +3,8 @@
 from collections.abc import Callable, Iterator
 from functools import partial
 
+from pyfskelec import AlarmState
+
 from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelEntity,
     AlarmControlPanelEntityFeature,
@@ -11,7 +13,6 @@ from homeassistant.components.alarm_control_panel import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from pyfskelec import AlarmState
 
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .entity import ArmmeEntity, async_discover_rows, partition_name
@@ -31,7 +32,9 @@ _STATES = {
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ArmmeConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Discover reported partitions and keep a missing selection unavailable."""
     coordinator = entry.runtime_data
@@ -52,6 +55,7 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
     _attr_code_arm_required = False
 
     def __init__(self, coordinator: ArmmeDataUpdateCoordinator, number: int) -> None:
+        """Initialize the alarm controls for one partition."""
         super().__init__(
             coordinator, f"partition-{number}", name=partition_name(coordinator, number)
         )
@@ -73,10 +77,15 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
 
     @property
     def available(self) -> bool:
-        return super().available and self.coordinator.partition_status(self._number) is not None
+        """Return whether the latest report includes this partition."""
+        return (
+            super().available
+            and self.coordinator.partition_status(self._number) is not None
+        )
 
     @property
     def alarm_state(self) -> AlarmControlPanelState | None:
+        """Map the reported partition mode to a Home Assistant alarm state."""
         status = self.coordinator.partition_status(self._number)
         if status is None:
             return None
@@ -91,6 +100,7 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
         return None
 
     async def async_alarm_arm_home(self, code: str | None = None) -> None:
+        """Arm the partition using the default stay profile."""
         await self.coordinator.async_set_mode(self._number, "stay", code)
 
     async def async_arm_stay_profile(self, profile: int) -> None:
@@ -100,10 +110,13 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
         )
 
     async def async_alarm_arm_away(self, code: str | None = None) -> None:
+        """Arm the partition in away mode."""
         await self.coordinator.async_set_mode(self._number, "away", code)
 
     async def async_alarm_arm_night(self, code: str | None = None) -> None:
+        """Arm the partition using the panel's sleep mode."""
         await self.coordinator.async_set_mode(self._number, "sleep", code)
 
     async def async_alarm_disarm(self, code: str | None = None) -> None:
+        """Disarm this partition."""
         await self.coordinator.async_set_mode(self._number, "disarm", code)

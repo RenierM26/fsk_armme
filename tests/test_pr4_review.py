@@ -3,12 +3,12 @@
 import asyncio
 
 import pytest
+
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
-
-from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 
 from .conftest import Panel
 
@@ -83,9 +83,13 @@ async def test_options_reload_during_unconfirmed_close(
 
     entry.async_on_state_change(on_state_change)
     async with asyncio.timeout(8):
-        command = asyncio.create_task(entry.runtime_data.async_set_mode(2, "away", None))
+        command = asyncio.create_task(
+            entry.runtime_data.async_set_mode(2, "away", None)
+        )
         await panel.started.wait()
-        await options.async_configure(result["flow_id"], {"partition": 1, "update_interval": 30})
+        await options.async_configure(
+            result["flow_id"], {"partition": 1, "update_interval": 30}
+        )
         await unloading.wait()
         panel.resume.set()
         with pytest.raises(HomeAssistantError) as error:

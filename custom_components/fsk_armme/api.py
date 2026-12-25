@@ -4,12 +4,13 @@ from collections.abc import Mapping
 from typing import Any
 
 from aiohttp import ClientSession
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pyfskelec import DeviceSummary
 from pyfskelec.async_client import AsyncArmMEClient
 from pyfskelec.models import DeviceConfigNames
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
     COMMUNICATOR_INTERVAL,
@@ -43,11 +44,15 @@ def partition_number(value: object, limit: int = 0) -> int | None:
 def configured_partition(entry: ConfigEntry) -> int | None:
     """Retain the data-only v1 fallback without guessing an invalid saved target."""
     return partition_number(
-        entry.options.get(CONF_PARTITION, entry.data.get(CONF_PARTITION, DEFAULT_PARTITION))
+        entry.options.get(
+            CONF_PARTITION, entry.data.get(CONF_PARTITION, DEFAULT_PARTITION)
+        )
     )
 
 
-async def async_get_panel_names(client: AsyncArmMEClient, device_id: int) -> DeviceConfigNames:
+async def async_get_panel_names(
+    client: AsyncArmMEClient, device_id: int
+) -> DeviceConfigNames:
     """Never label selectors, zones or controls with another panel's metadata."""
     properties = await client.get_device_properties(device_id)
     return properties.names_for(device_id)
@@ -81,5 +86,8 @@ def matches_entry(device: DeviceSummary, data: Mapping[str, Any]) -> bool:
     return (
         eligible(device)
         and device.device_id == int(data[CONF_DEVICE_ID])
-        and (not data.get(CONF_DEVICE_SERIAL) or device.serial_no == data[CONF_DEVICE_SERIAL])
+        and (
+            not data.get(CONF_DEVICE_SERIAL)
+            or device.serial_no == data[CONF_DEVICE_SERIAL]
+        )
     )

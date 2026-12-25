@@ -61,7 +61,9 @@ def require_credentials(entry: ConfigEntry) -> bool:
 
 
 @callback
-def defer_session(hass: HomeAssistant, entry: ConfigEntry, *, rejected: bool = False) -> None:
+def defer_session(
+    hass: HomeAssistant, entry: ConfigEntry, *, rejected: bool = False
+) -> None:
     """Persist the block under the transaction lock, including during unload."""
     key = CONF_OPEN_REJECTED if rejected else CONF_SESSION_UNCONFIRMED
     # Distinguish successive failures even when they happen in the same tick.

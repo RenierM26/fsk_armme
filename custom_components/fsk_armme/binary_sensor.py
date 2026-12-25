@@ -4,11 +4,15 @@ from collections.abc import Callable, Iterator
 from functools import partial
 from typing import Literal
 
-from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
+from pyfskelec import PartitionStatus
+
+from homeassistant.components.binary_sensor import (
+    BinarySensorDeviceClass,
+    BinarySensorEntity,
+)
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from pyfskelec import PartitionStatus
 
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .entity import ArmmeEntity, async_discover_rows, partition_name, zone_name
@@ -31,25 +35,38 @@ _ALARM_CAUSES = (
     "other_alarmed",
 )
 _ZONE_FIELDS = ("is_active", "battery_low", "tamper")
-_ZONE_DETAILS = ("armed", "alarmed", "supervision_fault", "auto_bypassed", "manual_bypassed")
+_ZONE_DETAILS = (
+    "armed",
+    "alarmed",
+    "supervision_fault",
+    "auto_bypassed",
+    "manual_bypassed",
+)
 type Discovery = Iterator[tuple[str, Callable[[], ArmmeEntity]]]
 type Channel = Literal["inputs", "outputs"]
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ArmmeConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Discover diagnostics without treating an omitted flag as false."""
     coordinator = entry.runtime_data
 
     def zones(partition: int | None = None) -> Discovery:
         prefix = "" if partition is None else f"partition-{partition}-"
-        rows = coordinator.data.zones if partition is None else coordinator.extra_zones[partition]
+        rows = (
+            coordinator.data.zones
+            if partition is None
+            else coordinator.extra_zones[partition]
+        )
         for number, row in enumerate(rows, 1):
             fields: tuple[str, ...] = (*_ZONE_FIELDS, *_ZONE_DETAILS)
             # Missing primary rows temporarily disable switches, not write support.
             if partition is not None or (
-                coordinator.data.partition_available and not coordinator.can_bypass(number)
+                coordinator.data.partition_available
+                and not coordinator.can_bypass(number)
             ):
                 fields = (*fields, "bypassed")
             for field in fields:
@@ -61,7 +78,13 @@ async def async_setup_entry(
                 yield (
                     suffix,
                     partial(
-                        ArmmeBinarySensor, coordinator, suffix, "zone", number, field, partition
+                        ArmmeBinarySensor,
+                        coordinator,
+                        suffix,
+                        "zone",
+                        number,
+                        field,
+                        partition,
                     ),
                 )
 
@@ -72,7 +95,14 @@ async def async_setup_entry(
                     suffix = f"partition-{number}-" + field.replace("_", "-")
                     yield (
                         suffix,
-                        partial(ArmmeBinarySensor, coordinator, suffix, "partition", number, field),
+                        partial(
+                            ArmmeBinarySensor,
+                            coordinator,
+                            suffix,
+                            "partition",
+                            number,
+                            field,
+                        ),
                     )
         yield from zones()
         for partition in coordinator.extra_zones:
@@ -83,7 +113,9 @@ async def async_setup_entry(
                     suffix = f"com-{channel}-{number}"
                     yield (
                         suffix,
-                        partial(ArmmeComBinarySensor, coordinator, suffix, channel, number),
+                        partial(
+                            ArmmeComBinarySensor, coordinator, suffix, channel, number
+                        ),
                     )
 
     async_discover_rows(coordinator, async_add_entities, discover)
@@ -101,11 +133,18 @@ class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):
         field: str,
         partition: int | None = None,
     ) -> None:
+        """Bind a reported flag to its partition or zone."""
         is_zone = kind == "zone"
-        label = zone_name(coordinator, number) if is_zone else partition_name(coordinator, number)
+        label = (
+            zone_name(coordinator, number)
+            if is_zone
+            else partition_name(coordinator, number)
+        )
         if partition is not None:
             label = f"{partition_name(coordinator, partition)} · {label}"
-        super().__init__(coordinator, suffix, name=label if field == "is_active" else None)
+        super().__init__(
+            coordinator, suffix, name=label if field == "is_active" else None
+        )
         self._is_zone = is_zone
         self._partition = partition
         if field in _ZONE_DETAILS or field in _ALARM_CAUSES:
@@ -125,10 +164,12 @@ class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):
 
     @property
     def available(self) -> bool:
+        """Return whether the current report includes this flag."""
         return super().available and self.is_on is not None
 
     @property
     def is_on(self) -> bool | None:
+        """Return the reported flag, or None when no reading is available."""
         if (
             self._field == "bypassed"
             and self._partition is None
@@ -160,12 +201,19 @@ class ArmmeComBinarySensor(ArmmeEntity, BinarySensorEntity):
     _attr_entity_registry_enabled_default = False
 
     def __init__(
-        self, coordinator: ArmmeDataUpdateCoordinator, suffix: str, channel: Channel, number: int
+        self,
+        coordinator: ArmmeDataUpdateCoordinator,
+        suffix: str,
+        channel: Channel,
+        number: int,
     ) -> None:
+        """Bind a communicator input or output to its channel."""
         super().__init__(coordinator, suffix)
         self._channel = channel
         self._index = number - 1
-        self._attr_translation_key = "com_input" if channel == "inputs" else "com_output"
+        self._attr_translation_key = (
+            "com_input" if channel == "inputs" else "com_output"
+        )
         names = coordinator.names
         labels = names.input_names if channel == "inputs" else names.output_names
         self._attr_translation_placeholders = {
@@ -174,10 +222,12 @@ class ArmmeComBinarySensor(ArmmeEntity, BinarySensorEntity):
 
     @property
     def available(self) -> bool:
+        """Return whether the communicator reported this channel."""
         return super().available and self.is_on is not None
 
     @property
     def is_on(self) -> bool | None:
+        """Read the channel from the current communicator report."""
         if (com := self.coordinator.data.communicator) is None:
             return None
         rows = com.inputs if self._channel == "inputs" else com.outputs

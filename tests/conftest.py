@@ -1,22 +1,22 @@
 """Run the real HA entry and the installed SDK against a loopback ArmME server."""
 
 import asyncio
-import json
 from collections import Counter
 from collections.abc import AsyncIterator
+import json
 from pathlib import Path
 
-import pytest
 from aiohttp import web
 from aiohttp.resolver import ThreadedResolver
 from aiohttp.test_utils import TestServer
+from pyfskelec import async_client
+import pytest
+
+from custom_components.fsk_armme.const import DOMAIN
 from homeassistant import bootstrap, config_entries, loader
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import aiohttp_client
-from pyfskelec import async_client
-
-from custom_components.fsk_armme.const import DOMAIN
 
 DEVICE = {
     "DeviceId": 42,
@@ -57,6 +57,7 @@ class Panel:
     """State changes only after a simulated command, never on a GET."""
 
     def __init__(self) -> None:
+        """Initialize simulated reports and request controls."""
         self.calls = Counter()
         self.posts = []
         self.paths = []
@@ -93,9 +94,11 @@ class Panel:
             part = dict(DISARMED, Partition=number)
             if name != "Disarm":
                 part[
-                    {"AwayArm": "AwayArmed", "SleepArm": "SleepArmed", "StayArm": "StayArmed1"}[
-                        name
-                    ]
+                    {
+                        "AwayArm": "AwayArmed",
+                        "SleepArm": "SleepArmed",
+                        "StayArm": "StayArmed1",
+                    }[name]
                 ] = True
             self.partitions[number - 1] = part
             return web.json_response({"Succeeded": True})
@@ -132,7 +135,9 @@ async def panel(monkeypatch) -> AsyncIterator[Panel]:
     app = web.Application()
     app.router.add_route("*", "/{path:.*}", panel.respond)
     async with TestServer(app) as server:
-        monkeypatch.setattr(async_client, "DEFAULT_BASE_URL", str(server.make_url("/")).rstrip("/"))
+        monkeypatch.setattr(
+            async_client, "DEFAULT_BASE_URL", str(server.make_url("/")).rstrip("/")
+        )
         yield panel
 
 

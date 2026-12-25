@@ -1,10 +1,14 @@
 """An explicitly refused Open is not a rejected arm or bypass operation."""
 
 import pytest
+
+from custom_components.fsk_armme.const import (
+    CONF_OPEN_REJECTED,
+    CONF_SESSION_UNCONFIRMED,
+    DOMAIN,
+)
 from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-
-from custom_components.fsk_armme.const import CONF_OPEN_REJECTED, CONF_SESSION_UNCONFIRMED, DOMAIN
 
 from .conftest import PANEL, USER
 
@@ -33,7 +37,9 @@ async def test_open_rejected_during_control(hass, entry, panel, action):
     assert panel.calls == before
     assert exc.value.translation_key == "open_rejected"
     assert not coordinator.last_update_success
-    assert hass.states.get(GARAGE).state == hass.states.get(BYPASS).state == "unavailable"
+    assert (
+        hass.states.get(GARAGE).state == hass.states.get(BYPASS).state == "unavailable"
+    )
     assert CONF_SESSION_UNCONFIRMED not in entry.data
     assert entry.data[CONF_OPEN_REJECTED]
     with pytest.raises(HomeAssistantError):

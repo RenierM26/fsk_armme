@@ -2,13 +2,12 @@
 
 import probatio
 import pytest
+
+from custom_components.fsk_armme.const import DOMAIN
 from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers import issue_registry as ir
-
-from custom_components.fsk_armme.const import DOMAIN
+from homeassistant.helpers import config_validation as cv, issue_registry as ir
 
 from .conftest import PANEL, USER
 from .test_config_flow import user_flow
@@ -16,7 +15,9 @@ from .test_config_flow import user_flow
 
 def fields(form):
     """Use the same representation Home Assistant sends to the browser."""
-    schema = probatio.to_field_list(form["data_schema"], custom_serializer=cv.custom_serializer)
+    schema = probatio.to_field_list(
+        form["data_schema"], custom_serializer=cv.custom_serializer
+    )
     return {item["name"]: item for item in schema}
 
 
@@ -47,11 +48,15 @@ async def test_named_partition_does_not_open_panel(hass, panel):
 
 
 async def test_choose_device_before_fetching_names(hass, panel):
-    panel.devices.append(dict(panel.devices[0], DeviceId=43, SerialNo="OTHER", Name="Annex"))
+    panel.devices.append(
+        dict(panel.devices[0], DeviceId=43, SerialNo="OTHER", Name="Annex")
+    )
     form = await user_flow(hass)
     assert form["step_id"] == "select_panel"
     assert not panel.calls["GetDeviceCapability"]
-    form = await hass.config_entries.flow.async_configure(form["flow_id"], {"device_id": "42"})
+    form = await hass.config_entries.flow.async_configure(
+        form["flow_id"], {"device_id": "42"}
+    )
     assert form["step_id"] == "device"
     assert len(fields(form)["partition"]["selector"]["select"]["options"]) == 2
     assert panel.calls["GetDeviceCapability"] == 1 and not panel.calls["Open"]
@@ -104,7 +109,10 @@ async def test_options_warning_and_strict_validation(hass, entry, panel):
 
 @pytest.mark.parametrize(
     ("endpoint", "failure", "reason"),
-    [("Open", (200, {"Succeeded": False}), "open_rejected"), ("Close", (503, {}), "session")],
+    [
+        ("Open", (200, {"Succeeded": False}), "open_rejected"),
+        ("Close", (503, {}), "session"),
+    ],
 )
 async def test_blocked_session_repair(hass, entry, panel, endpoint, failure, reason):
     registry = ir.async_get(hass)
@@ -141,7 +149,9 @@ async def test_blocked_session_repair(hass, entry, panel, endpoint, failure, rea
 
 @pytest.mark.parametrize("target", [2.9, True, "2.9"])
 async def test_invalid_saved_target_never_sends_a_command(hass, entry, panel, target):
-    hass.config_entries.async_update_entry(entry, options={**entry.options, "partition": target})
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "partition": target}
+    )
     before = panel.calls.copy()
     with pytest.raises(ServiceValidationError):
         await entry.runtime_data.async_set_bypass(1, True)

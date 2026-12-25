@@ -2,10 +2,9 @@
 
 import asyncio
 
+from custom_components.fsk_armme import transport
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-
-from custom_components.fsk_armme import transport
 
 from .test_connectivity import fail_connections
 
@@ -39,7 +38,9 @@ async def test_failed_setup_releases_each_session(hass, entry, panel, monkeypatc
     assert not shared.closed and not shared.connector.closed
 
 
-async def test_unload_detaches_only_after_close_settles(hass, entry, panel, monkeypatch):
+async def test_unload_detaches_only_after_close_settles(
+    hass, entry, panel, monkeypatch
+):
     """Allow one in-flight Close to finish before Core detaches the session."""
     coordinator = entry.runtime_data
     session = coordinator._transport.session
@@ -58,7 +59,9 @@ async def test_unload_detaches_only_after_close_settles(hass, entry, panel, monk
         poll = asyncio.create_task(coordinator.async_refresh())
         try:
             await panel.started.wait()
-            unload = asyncio.create_task(hass.config_entries.async_unload(entry.entry_id))
+            unload = asyncio.create_task(
+                hass.config_entries.async_unload(entry.entry_id)
+            )
             await draining.wait()
             assert not session.closed and not unload.done()
         finally:
