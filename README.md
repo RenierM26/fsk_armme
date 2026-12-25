@@ -20,7 +20,7 @@ If you are staying on **0.1.0.0**, use the
 [previous configuration guide](https://github.com/RenierM26/fsk_armme/blob/0.1.0.0/README.md#configuration).
 
 [Installation](#installation-and-upgrades) · [Screenshots](#device-preview) ·
-[Entities](#what-the-entities-show) · [Session recovery](#session-recovery) ·
+[Monitoring](#monitoring-options-unreleased) · [Entities](#what-the-entities-show) · [Session recovery](#session-recovery) ·
 [Troubleshooting](#troubleshooting)
 
 ## Breaking changes for existing installations
@@ -50,9 +50,11 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs [pyfskelec 0.3.3](https://pypi.org/project/pyfskelec/0.3.3/)
-with async support. If you used a PR preview, update the entire component and
-restart Home Assistant. No manual SDK reinstall is needed.
+Home Assistant installs the SDK with async support. The 0.2.0 release uses
+[pyfskelec 0.3.3](https://pypi.org/project/pyfskelec/0.3.3/); the unreleased
+integration requires [pyfskelec 0.3.5](https://pypi.org/project/pyfskelec/0.3.5/).
+If you used a PR preview, update the entire component and restart Home
+Assistant. No manual SDK reinstall is needed.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
@@ -66,6 +68,47 @@ device identifier, entity unique IDs, partition option and polling interval.
 Do not remove and re-add the panel. Under **Configure**, changing the selected
 partition changes which zones the existing zone entities and bypass switches
 refer to. Review any automations using them before changing partitions.
+
+## Monitoring options (unreleased)
+
+These additions are in the development version, not the 0.2.0 download.
+Keep the existing entry. No new panel session is opened just to list
+partitions during setup. When available, the list shows the panel's names
+and numbers. If the count is unknown, enter a positive whole number.
+Setup checks the panel's reported limit again before opening a session.
+
+Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**:
+
+- **Primary partition** keeps the existing zone IDs. Changing it redirects
+  those sensors **and bypass switches**, including any automations using
+  them. Check the current target before saving.
+- **Additional partitions to monitor** adds separately identified, read-only
+  zone sensors for accessible partitions. Use this instead of moving the
+  primary to see more zones. Selecting the primary again has no effect.
+  This does not change the per-partition alarm controls. If a partition
+  becomes primary, its extra sensors stop updating; use the primary ones.
+- **Read-only mode** blocks new arm, disarm and bypass commands for the
+  entire entry. It also applies to automations and the stay-profile action.
+  It does not cancel a command already in progress. Monitoring still opens
+  sessions using the saved code. This option is also available during setup.
+- **Polling interval** is 30 seconds by default. New intervals must be
+  15–86400 seconds. You can keep a longer interval from 0.2.0 when saving
+  other settings. Each extra partition adds one sequential panel session
+  to the usual one per poll.
+  **Communicator refresh interval** controls the cache, not a second poll
+  timer. The default is 300 seconds; 0 requests fresh data on every
+  snapshot, including each additional partition. Maximum: 86400 seconds.
+
+Before changing the primary partition or adding a monitored partition,
+ArmME checks the latest names with the cloud service without opening a
+panel session. If a selected name changed, nothing is saved. Check the
+updated names and numbers and select the partitions again. If the lookup
+fails, keep the current targets to save other settings, including read-only
+mode, while offline.
+
+If someone saves different options or Home Assistant discovers a change
+to a selected partition while your form is open, reopen **Configure** and
+review the choices. Renaming an unselected partition won't interrupt your edits.
 
 ## Device preview
 
@@ -94,8 +137,21 @@ gate is inactive, but its bypass switch is on.
   The communicator provides voltage and firmware; SIM readings come from the
   panel connection.
 
-The default poll interval is 30 seconds (minimum 15). Each refresh uses one
-managed panel session. A successful communicator reading is reused for up to
+To label an activity sensor as a door, window or motion detector, open
+the entity's settings and change **Show as**. This changes the presentation,
+not which zone the sensor reads.
+
+**Optional diagnostics (unreleased):** Enable individual disabled entities
+on the device page. ArmME adds these only when reported: zone armed,
+alarmed, supervision fault, automatic and manual bypass; partition burglar,
+medical, panic, silent and other alarm flags; and communicator inputs and
+outputs. These are readings, not commands. Several alarm flags can be on
+at once; a generic alarm does not identify a cause or originating zone.
+Missing readings are unavailable, not off. Where bypass cannot be
+controlled, a separate sensor shows the reported bypass state.
+
+With default settings, each refresh uses one managed panel session.
+A successful communicator reading is reused for up to
 five minutes; a failed refresh makes those diagnostics unavailable without
 discarding fresh alarm and zone data. This is polling, not an event history.
 Short-lived changes between polls may not be observed.
@@ -113,16 +169,59 @@ Short-lived changes between polls may not be observed.
   **unconfirmed**, check the panel or the ArmME app before trying again.
   An exit delay can outlast the confirmation window.
 
+### Numbered stay profiles (unreleased)
+
+Use **FSK ArmME (MiFalcon): Arm a stay profile** for a partition that
+supports multiple stay profiles. Replace the example entity with the
+intended alarm partition:
+
+```yaml
+action: fsk_armme.arm_stay_profile
+target:
+  entity_id: alarm_control_panel.example_partition
+data:
+  profile: 2
+```
+
+Use a whole number from 1 through the panel's advertised limit. The action
+uses the entity's default code or the saved panel code. It verifies the
+result and does not disarm to switch profiles. Normal **Arm home** still
+uses profile 1.
+
 ## Session recovery
 
-**A poll failed or was cancelled.** Entities become unavailable. If the SDK
-confirmed cleanup, normal polling can recover automatically. Home Assistant
-never repeats a command or resends an earlier Close.
+**Repairs (unreleased):** Home Assistant reports a refused Open with the
+saved code or an uncertain session under **Settings → System → Repairs**.
+Dismissing the notice does not unlock the panel. Follow the matching
+recovery steps below. The issue clears after a successful first refresh.
 
-**Open or Close was unconfirmed.** The integration blocks new sessions,
-even across reloads and restarts. A runtime failure appears as a setup
-error after five minutes. That timer does not contact the panel or prove
-that the old session expired.
+**The internet connection dropped (unreleased).** If the connection fails
+while renewing a token, checking command capabilities or connecting for
+Open, entities become unavailable. The next scheduled poll signs in again
+and checks the panel identity and partition access before reading status.
+During setup, Home Assistant schedules its own retry. Neither case creates
+a new Repair. Commands are never queued for later.
+
+After reconnecting, arm modes and bypass availability reflect the current
+permissions and capabilities. A read-only bypass sensor becomes unavailable
+when its switch works again. If device details or entity labels changed,
+Home Assistant reloads the entry once after a successful read to refresh
+cached names. Entity IDs stay the same.
+
+If the connection drops mid-session, the SDK allows a short time
+to connect for Close, within the original request timeout. It never
+resends a delivered Close or replays an alarm command. A failed read can
+recover on the next poll when Close was confirmed. If only an additional
+zone read fails and cleanup is confirmed, the primary poll can continue
+after rediscovery confirms the same monitored partitions. Otherwise the
+poll stops rather than mixing reports from different sets of partitions.
+
+**Open or Close was unconfirmed.** If a request may have arrived but its
+reply was lost, or an open session could not be closed, the integration
+blocks new sessions, even across reloads and restarts. A runtime failure
+appears as a setup error after five minutes. That timer does not contact
+the panel or prove that the old session expired. Existing blocks from
+0.2.0 do not record whether Open was sent and still need confirmation:
 
 1. Verify independently that the previous session ended. **If you cannot
    verify this, leave the session blocked.**

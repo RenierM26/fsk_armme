@@ -14,17 +14,39 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
-from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
-from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary
+from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
+from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary, valid_panel_code
+from pyfskelec.async_client import AsyncArmMEClient
+from pyfskelec.models import DeviceConfigNames
 
-from .api import create_client, eligible, matches_entry, valid_panel_code
+from .api import (
+    async_get_panel_names,
+    configured_partition,
+    create_client,
+    eligible,
+    matches_entry,
+    partition_number,
+    whole_number,
+)
 from .const import (
+    COMMUNICATOR_INTERVAL,
+    CONF_COM_INTERVAL,
     CONF_DEVICE_ID,
     CONF_DEVICE_NAME,
     CONF_DEVICE_SERIAL,
+    CONF_EXTRA_PARTITIONS,
     CONF_OPEN_REJECTED,
     CONF_PANEL_CODE,
     CONF_PARTITION,
+    CONF_READ_ONLY,
     CONF_SESSION_ENDED,
     CONF_SESSION_UNCONFIRMED,
     CONF_UPDATE_INTERVAL,
@@ -36,8 +58,36 @@ from .const import (
 from .session_recovery import require_credentials
 
 _SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
-_PARTITION = probatio.All(probatio.Coerce(int), probatio.Range(min=1))
 _DEFAULT_SECONDS = int(DEFAULT_UPDATE_INTERVAL.total_seconds())
+_DEFAULT_COM = int(COMMUNICATOR_INTERVAL.total_seconds())
+# Fall back to a validated number rather than building an unbounded list.
+_MAX_CHOICES = 256
+
+
+def _partition_choices(count: int, names: Mapping[str, str]) -> list[SelectOptionDict]:
+    if not 0 < count <= _MAX_CHOICES:
+        return []
+    return [
+        SelectOptionDict(
+            value=str(n), label=f"{n} — {label}" if (label := names.get(str(n))) else str(n)
+        )
+        for n in range(1, count + 1)
+    ]
+
+
+class _PartitionSelector(SelectSelector):
+    """Accept integer submissions too; the flow validates bounds with inline errors."""
+
+    def __call__(self, data: Any) -> str:
+        return str(data)
+
+
+def _partition_field(choices: list[SelectOptionDict]) -> Any:
+    if not choices:
+        return probatio.Coerce(str)
+    return _PartitionSelector(
+        SelectSelectorConfig(options=choices, mode=SelectSelectorMode.DROPDOWN)
+    )
 
 
 class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -49,6 +99,10 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     _recovery_guard: object = None
     _rejected_guard: object = None
     _devices: dict[str, DeviceSummary]
+    _client: AsyncArmMEClient
+    _device_id: str
+    _limit = 0
+    _choices: list[SelectOptionDict]
 
     async def _discover(self, username: str, password: str) -> str | None:
         """Check the account and keep only eligible devices, never a session."""
@@ -60,6 +114,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             return "invalid_auth"
         except ArmMERequestError:
             return "cannot_connect"
+        self._client = client
         self._devices = {str(d.device_id): d for d in devices if eligible(d)}
         return None
 
@@ -74,37 +129,88 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "no_devices"
             else:
                 self._password = password
-                return await self.async_step_device()
+                if len(self._devices) > 1:
+                    return await self.async_step_select_panel()
+                return await self._prepare_device(next(iter(self._devices)))
 
         return self.async_show_form(
             step_id="user",
-            data_schema=probatio.Schema(
-                {
-                    probatio.Required(CONF_USERNAME, default=self._username): str,
-                    probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
-                }
-            ),
+            data_schema=self._user_schema(),
             errors=errors,
         )
 
-    async def async_step_device(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Use the original serial-or-ID identity, even on legacy panels."""
-        errors = {}
-        choices = {
+    def _user_schema(self) -> probatio.Schema:
+        return probatio.Schema(
+            {
+                probatio.Required(CONF_USERNAME, default=self._username): str,
+                probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
+            }
+        )
+
+    async def async_step_select_panel(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Resolve the panel before building its partition list."""
+        if user_input is not None:
+            return await self._prepare_device(user_input[CONF_DEVICE_ID])
+        devices = {
             key: device.name or device.serial_no or f"Device {key}"
             for key, device in self._devices.items()
         }
-        selected = next(iter(choices))
-        partition = DEFAULT_PARTITION
+        return self.async_show_form(
+            step_id="select_panel",
+            data_schema=probatio.Schema({probatio.Required(CONF_DEVICE_ID): probatio.In(devices)}),
+        )
+
+    async def _prepare_device(self, device_id: str) -> ConfigFlowResult:
+        """Fetch metadata only, without sending a PIN or opening a session."""
+        self._device_id = device_id
+        device = self._devices[device_id]
+        names: dict[str, str] = {}
+        self._limit = 0
+        try:
+            cap = await self._client.get_device_capability(device.device_id)
+            if cap.device_type_id == device.device_type_id and cap.partitions > 0:
+                self._limit = cap.partitions
+                labels = await async_get_panel_names(self._client, device.device_id)
+                names = labels.partition_names or {}
+        except ArmMEAuthError:
+            return self.async_show_form(
+                step_id="user", data_schema=self._user_schema(), errors={"base": "invalid_auth"}
+            )
+        except ArmMERequestError:
+            # Preserve setup retries during a metadata outage. Setup rechecks capacity.
+            pass
+        self._choices = _partition_choices(self._limit, names)
+        return await self.async_step_device()
+
+    async def async_step_device(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Validate the target and retain the serial-or-ID identity of existing panels."""
+        errors = {}
+        selected = self._device_id
+        device = self._devices[selected]
+        title = device.name or device.serial_no or f"Device {selected}"
+        partition = next(
+            (
+                int(o["value"])
+                for o in self._choices
+                if device.has_partition_access(int(o["value"]))
+            ),
+            DEFAULT_PARTITION,
+        )
+        read_only = False
         if user_input is not None:
-            selected = user_input[CONF_DEVICE_ID]
-            partition = int(user_input.get(CONF_PARTITION, DEFAULT_PARTITION))
-            device = self._devices.get(selected)
-            if device is None:
+            target = partition_number(user_input[CONF_PARTITION], self._limit)
+            read_only = user_input[CONF_READ_ONLY]
+            if user_input[CONF_DEVICE_ID] != selected:
                 errors["base"] = "device_missing"
+            elif target is None:
+                errors[CONF_PARTITION] = "invalid_partition"
             elif not valid_panel_code(user_input[CONF_PANEL_CODE]):
+                partition = target
                 errors[CONF_PANEL_CODE] = "invalid_code"
             else:
+                partition = target
                 await self.async_set_unique_id(device.serial_no or str(device.device_id))
                 self._abort_if_unique_id_configured()
                 # A panel originally registered without a serial may now report one.
@@ -114,7 +220,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 ):
                     return self.async_abort(reason="already_configured")
                 return self.async_create_entry(
-                    title=choices[selected],
+                    title=title,
                     data={
                         CONF_USERNAME: self._username,
                         CONF_PASSWORD: self._password,
@@ -124,16 +230,25 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_DEVICE_NAME: device.name,
                         CONF_PARTITION: partition,
                     },
-                    options={CONF_PARTITION: partition, CONF_UPDATE_INTERVAL: _DEFAULT_SECONDS},
+                    options={
+                        CONF_PARTITION: partition,
+                        CONF_UPDATE_INTERVAL: _DEFAULT_SECONDS,
+                        CONF_READ_ONLY: read_only,
+                    },
                 )
 
         return self.async_show_form(
             step_id="device",
             data_schema=probatio.Schema(
                 {
-                    probatio.Required(CONF_DEVICE_ID, default=selected): probatio.In(choices),
+                    probatio.Required(CONF_DEVICE_ID, default=selected): probatio.In(
+                        {selected: title}
+                    ),
                     probatio.Required(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
-                    probatio.Optional(CONF_PARTITION, default=partition): _PARTITION,
+                    probatio.Required(CONF_PARTITION, default=str(partition)): _partition_field(
+                        self._choices
+                    ),
+                    probatio.Required(CONF_READ_ONLY, default=read_only): bool,
                 }
             ),
             errors=errors,
@@ -240,40 +355,159 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
 class ArmmeOptionsFlow(OptionsFlowWithReload):
     """Use HA's single reload path when options actually change."""
 
+    _original_options: Mapping[str, Any] | None = None
+    _displayed_labels: dict[int, str]
+    _refreshed: tuple[DeviceConfigNames, list[SelectOptionDict]] | None = None
+
+    def _selection_changed(self, selected: set[int], choices: list[SelectOptionDict]) -> bool:
+        """Compare only the selected targets, including the numeric fallback."""
+        labels = {int(o["value"]): o["label"] for o in choices}
+        return any(self._displayed_labels.get(n) != labels.get(n) for n in selected)
+
+    async def _async_fresh_choices(
+        self, data: Mapping[str, Any], limit: int
+    ) -> list[SelectOptionDict] | None:
+        """Check properties without a PIN or waiting on the coordinator's session lock."""
+        client = create_client(self.hass)
+        device_id = int(data[CONF_DEVICE_ID])
+        try:
+            await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
+            properties = await client.get_device_properties(device_id)
+        except ArmMEAuthError, ArmMERequestError:
+            return None
+        serial = data.get(CONF_DEVICE_SERIAL)
+        if properties.device_id != device_id or (
+            serial and properties.serial_no and properties.serial_no != serial
+        ):
+            return None
+        names = properties.names_for(device_id).partition_names
+        if names is not None and (
+            not isinstance(names, Mapping) or not all(isinstance(v, str) for v in names.values())
+        ):
+            return None
+        return _partition_choices(limit, names or {})
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         entry = self.config_entry
-        partition = entry.options.get(
-            CONF_PARTITION, entry.data.get(CONF_PARTITION, DEFAULT_PARTITION)
-        )
+        # Core replaces the immutable options mapping on each change. Never
+        # write stale form defaults over a newer target or read-only decision.
+        if user_input is None:
+            self._original_options = entry.options
+        elif self._original_options is not entry.options:
+            return self.async_abort(reason="options_changed")
+
+        current = configured_partition(entry)
+        partition = current
         seconds = entry.options.get(CONF_UPDATE_INTERVAL, _DEFAULT_SECONDS)
+        com = entry.options.get(CONF_COM_INTERVAL, _DEFAULT_COM)
+        read_only = entry.options.get(CONF_READ_ONLY, False) is not False
+        saved_extra = entry.options.get(CONF_EXTRA_PARTITIONS, [])
+        extra = saved_extra
+        state = entry.state
+        coordinator = entry.runtime_data if state is ConfigEntryState.LOADED else None
+        limit = coordinator.capability.partitions if coordinator else 0
+        names = coordinator.names if coordinator else None
+        # A retry can show newer labels than the coordinator. Keep those choices
+        # local to this form, and only until the next discovery.
+        if self._refreshed and self._refreshed[0] is names:
+            choices = self._refreshed[1]
+        else:
+            choices = _partition_choices(limit, names.partition_names or {}) if names else []
+        accessible = {
+            int(o["value"])
+            for o in choices
+            if coordinator and coordinator.device.has_partition_access(int(o["value"]))
+        }
         errors = {}
         if user_input is not None:
-            partition = int(user_input[CONF_PARTITION])
-            seconds = int(user_input[CONF_UPDATE_INTERVAL])
-            if seconds < MIN_UPDATE_INTERVAL.total_seconds():
-                errors[CONF_UPDATE_INTERVAL] = "interval_too_short"
-            elif (
-                entry.state is ConfigEntryState.LOADED
-                and (limit := entry.runtime_data.capability.partitions)
-                and partition > limit
-            ):
+            # Rediscovery can replace the coordinator without changing entry.options.
+            # Compare only submitted choices, before applying the new panel limit.
+            selected_ids = {int(n) for n in user_input.get(CONF_EXTRA_PARTITIONS, ())}
+            if not selected_ids.issubset(accessible):
+                return self.async_abort(reason="options_changed")
+            if CONF_EXTRA_PARTITIONS in user_input:
+                extra = sorted(selected_ids)
+            if (primary := whole_number(user_input[CONF_PARTITION])) is not None:
+                selected_ids.add(primary)
+            if self._selection_changed(selected_ids, choices):
+                return self.async_abort(reason="options_changed")
+
+            target = partition_number(user_input[CONF_PARTITION], limit)
+            interval = whole_number(user_input[CONF_UPDATE_INTERVAL])
+            cache = whole_number(user_input[CONF_COM_INTERVAL])
+            read_only = user_input[CONF_READ_ONLY]
+            if target is None:
                 errors[CONF_PARTITION] = "invalid_partition"
-            else:
+            elif (
+                interval is None
+                or interval < MIN_UPDATE_INTERVAL.total_seconds()
+                # 0.2.0 allowed longer intervals. Only cap new choices.
+                or (interval > 86400 and interval != whole_number(seconds))
+            ):
+                errors[CONF_UPDATE_INTERVAL] = "interval_too_short"
+            elif cache is None or not 0 <= cache <= 86400:
+                errors[CONF_COM_INTERVAL] = "invalid_communicator_interval"
+            elif target != current or any(n != target and n not in saved_extra for n in extra):
+                data = entry.data
+                fresh = await self._async_fresh_choices(data, limit)
+                # Another save, reload or discovery may have won during the lookup.
+                if (
+                    self.hass.config_entries.async_get_entry(entry.entry_id) is not entry
+                    or entry.options is not self._original_options
+                    or entry.data is not data
+                    or entry.state is not state
+                    or (coordinator is not None and entry.runtime_data is not coordinator)
+                    or (coordinator is not None and coordinator.names is not names)
+                ):
+                    return self.async_abort(reason="options_changed")
+                if fresh is None:
+                    errors["base"] = "cannot_verify_partition"
+                elif self._selection_changed(selected_ids, fresh):
+                    errors["base"] = "partition_names_changed"
+                    choices = fresh
+                    if names is not None:
+                        self._refreshed = (names, fresh)
+
+            if not errors:
                 return self.async_create_entry(
                     title="",
                     data={
                         **entry.options,
-                        CONF_PARTITION: partition,
-                        CONF_UPDATE_INTERVAL: seconds,
+                        CONF_PARTITION: target,
+                        CONF_UPDATE_INTERVAL: interval,
+                        CONF_COM_INTERVAL: cache,
+                        CONF_READ_ONLY: read_only,
+                        CONF_EXTRA_PARTITIONS: [n for n in extra if n != target],
                     },
                 )
+            # Never preselect a target the user hasn't verified.
+            if "base" in errors:
+                extra = saved_extra
+            else:
+                partition = target or current
+            seconds = interval if interval is not None else seconds
+            com = cache if cache is not None else com
+        fields: dict[Any, Any] = {
+            probatio.Required(
+                CONF_PARTITION, default=str(partition) if partition else probatio.UNDEFINED
+            ): _partition_field(choices),
+            probatio.Required(CONF_UPDATE_INTERVAL, default=str(seconds)): probatio.Coerce(str),
+            probatio.Required(CONF_COM_INTERVAL, default=str(com)): probatio.Coerce(str),
+            probatio.Required(CONF_READ_ONLY, default=read_only): bool,
+        }
+        if accessible:
+            extras = [o for o in choices if int(o["value"]) in accessible]
+            selected = [o["value"] for o in extras if int(o["value"]) in extra]
+            fields[probatio.Optional(CONF_EXTRA_PARTITIONS, default=selected)] = SelectSelector(
+                SelectSelectorConfig(
+                    options=extras, multiple=True, mode=SelectSelectorMode.DROPDOWN
+                )
+            )
+        # A validation retry presents a new set of labels to the user.
+        self._displayed_labels = {int(o["value"]): o["label"] for o in choices}
         return self.async_show_form(
             step_id="init",
-            data_schema=probatio.Schema(
-                {
-                    probatio.Required(CONF_PARTITION, default=partition): _PARTITION,
-                    probatio.Required(CONF_UPDATE_INTERVAL, default=seconds): probatio.Coerce(int),
-                }
-            ),
+            description_placeholders={"current": str(current) if current else "—"},
+            data_schema=probatio.Schema(fields),
             errors=errors,
         )

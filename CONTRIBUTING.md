@@ -26,7 +26,10 @@ python -m pytest -q --cov=custom_components.fsk_armme --cov-report=term-missing
 On Windows, create the environment with `py -3.14 -m venv .venv` and activate
 it with `.\.venv\Scripts\Activate.ps1` in PowerShell instead of the first two
 commands. The [integration workflow](.github/workflows/tests.yaml) runs
-against the latest stable Core. GitHub also runs hassfest and HACS validation.
+against the latest stable Core and the minimum Core from [hacs.json](hacs.json).
+To reproduce the minimum job, add `"homeassistant==2026.12.3"` to the install
+command above in a separate clean environment. GitHub also runs hassfest and
+HACS validation.
 
 ## Preparing a change
 

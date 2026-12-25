@@ -56,16 +56,20 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
             coordinator, f"partition-{number}", name=partition_name(coordinator, number)
         )
         self._number = number
-        cap = coordinator.capability
+
+    @property
+    def supported_features(self) -> AlarmControlPanelEntityFeature:
+        """Advertise current modes and access, including after rediscovery."""
+        cap = self.coordinator.capability
         features = AlarmControlPanelEntityFeature(0)
-        if coordinator.can_control(number) and cap.partition_all_status:
+        if self.coordinator.can_control(self._number) and cap.partition_all_status:
             if cap.away_arm:
                 features |= AlarmControlPanelEntityFeature.ARM_AWAY
             if cap.stay_arm and cap.stay_arms >= 1:
                 features |= AlarmControlPanelEntityFeature.ARM_HOME
             if cap.sleep_arm:
                 features |= AlarmControlPanelEntityFeature.ARM_NIGHT
-        self._attr_supported_features = features
+        return features
 
     @property
     def available(self) -> bool:
@@ -88,6 +92,12 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
 
     async def async_alarm_arm_home(self, code: str | None = None) -> None:
         await self.coordinator.async_set_mode(self._number, "stay", code)
+
+    async def async_arm_stay_profile(self, profile: int) -> None:
+        """Select an explicit stay profile without changing the Home default."""
+        await self.coordinator.async_set_mode(
+            self._number, "stay", self.code_or_default_code(None), stay_id=profile
+        )
 
     async def async_alarm_arm_away(self, code: str | None = None) -> None:
         await self.coordinator.async_set_mode(self._number, "away", code)

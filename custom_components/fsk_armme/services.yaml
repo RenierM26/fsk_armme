@@ -1,0 +1,16 @@
+arm_stay_profile:
+  target:
+    entity:
+      domain: alarm_control_panel
+      integration: fsk_armme
+      supported_features:
+        - alarm_control_panel.AlarmControlPanelEntityFeature.ARM_HOME
+  fields:
+    profile:
+      required: true
+      example: 2
+      selector:
+        number:
+          mode: box
+          min: 1
+          step: 1

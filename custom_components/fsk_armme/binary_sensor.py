@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from functools import partial
+from typing import Literal
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.const import EntityCategory
@@ -22,7 +23,17 @@ _PARTITION_FAULTS = (
     "reset_required",
     "not_ready_status",
 )
-_ZONE_FAULTS = ("battery_low", "tamper")
+_ALARM_CAUSES = (
+    "burglar_alarmed",
+    "medical_alarmed",
+    "panic_alarmed",
+    "silent_alarmed",
+    "other_alarmed",
+)
+_ZONE_FIELDS = ("is_active", "battery_low", "tamper")
+_ZONE_DETAILS = ("armed", "alarmed", "supervision_fault", "auto_bypassed", "manual_bypassed")
+type Discovery = Iterator[tuple[str, Callable[[], ArmmeEntity]]]
+type Channel = Literal["inputs", "outputs"]
 
 
 async def async_setup_entry(
@@ -31,21 +42,49 @@ async def async_setup_entry(
     """Discover diagnostics without treating an omitted flag as false."""
     coordinator = entry.runtime_data
 
-    def discover() -> Iterator[tuple[str, Callable[[], ArmmeEntity]]]:
-        for kind, rows, fields in (
-            ("partition", coordinator.data.partitions, _PARTITION_FAULTS),
-            ("zone", coordinator.data.zones, ("is_active", *_ZONE_FAULTS)),
-        ):
-            for number, row in enumerate(rows, 1):
-                for field in fields:
-                    if getattr(row, field) is not None:
-                        suffix = f"{kind}-{number}"
-                        if field != "is_active":
-                            suffix += "-" + field.replace("_", "-")
-                        yield (
-                            suffix,
-                            partial(ArmmeBinarySensor, coordinator, suffix, kind, number, field),
-                        )
+    def zones(partition: int | None = None) -> Discovery:
+        prefix = "" if partition is None else f"partition-{partition}-"
+        rows = coordinator.data.zones if partition is None else coordinator.extra_zones[partition]
+        for number, row in enumerate(rows, 1):
+            fields: tuple[str, ...] = (*_ZONE_FIELDS, *_ZONE_DETAILS)
+            # Missing primary rows temporarily disable switches, not write support.
+            if partition is not None or (
+                coordinator.data.partition_available and not coordinator.can_bypass(number)
+            ):
+                fields = (*fields, "bypassed")
+            for field in fields:
+                if getattr(row, field) is None:
+                    continue
+                suffix = f"{prefix}zone-{number}"
+                if field != "is_active":
+                    suffix += "-" + field.replace("_", "-")
+                yield (
+                    suffix,
+                    partial(
+                        ArmmeBinarySensor, coordinator, suffix, "zone", number, field, partition
+                    ),
+                )
+
+    def discover() -> Discovery:
+        for number, row in enumerate(coordinator.data.partitions, 1):
+            for field in (*_PARTITION_FAULTS, *_ALARM_CAUSES):
+                if getattr(row, field) is not None:
+                    suffix = f"partition-{number}-" + field.replace("_", "-")
+                    yield (
+                        suffix,
+                        partial(ArmmeBinarySensor, coordinator, suffix, "partition", number, field),
+                    )
+        yield from zones()
+        for partition in coordinator.extra_zones:
+            yield from zones(partition)
+        if (com := coordinator.data.communicator) is not None:
+            for channel in ("inputs", "outputs"):
+                for number in range(1, len(getattr(com, channel)) + 1):
+                    suffix = f"com-{channel}-{number}"
+                    yield (
+                        suffix,
+                        partial(ArmmeComBinarySensor, coordinator, suffix, channel, number),
+                    )
 
     async_discover_rows(coordinator, async_add_entities, discover)
 
@@ -60,17 +99,25 @@ class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):
         kind: str,
         number: int,
         field: str,
+        partition: int | None = None,
     ) -> None:
         is_zone = kind == "zone"
         label = zone_name(coordinator, number) if is_zone else partition_name(coordinator, number)
+        if partition is not None:
+            label = f"{partition_name(coordinator, partition)} · {label}"
         super().__init__(coordinator, suffix, name=label if field == "is_active" else None)
-        self._row = coordinator.zone_status if is_zone else coordinator.partition_status
+        self._is_zone = is_zone
+        self._partition = partition
+        if field in _ZONE_DETAILS or field in _ALARM_CAUSES:
+            self._attr_entity_registry_enabled_default = False
         self._number = number
         self._field = field
         if field != "is_active":
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
             self._attr_translation_key = field
             self._attr_translation_placeholders = {"name": label}
+            if field in ("armed", "bypassed", "auto_bypassed", "manual_bypassed"):
+                return
             self._attr_device_class = {
                 "battery_low": BinarySensorDeviceClass.BATTERY,
                 "tamper": BinarySensorDeviceClass.TAMPER,
@@ -82,7 +129,18 @@ class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool | None:
-        row = self._row(self._number)
+        if (
+            self._field == "bypassed"
+            and self._partition is None
+            and self.coordinator.can_bypass(self._number)
+        ):
+            # A reporting-only fallback must not duplicate a restored switch.
+            return None
+        row = (
+            self.coordinator.zone_status(self._number, self._partition)
+            if self._is_zone
+            else self.coordinator.partition_status(self._number)
+        )
         if row is None:
             return None
         # The SDK retains the legacy boolean even for an omitted AC flag.
@@ -93,3 +151,34 @@ class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):
         ):
             return None
         return getattr(row, self._field)
+
+
+class ArmmeComBinarySensor(ArmmeEntity, BinarySensorEntity):
+    """A read-only communicator channel; an absent row is not an inactive input."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(
+        self, coordinator: ArmmeDataUpdateCoordinator, suffix: str, channel: Channel, number: int
+    ) -> None:
+        super().__init__(coordinator, suffix)
+        self._channel = channel
+        self._index = number - 1
+        self._attr_translation_key = "com_input" if channel == "inputs" else "com_output"
+        names = coordinator.names
+        labels = names.input_names if channel == "inputs" else names.output_names
+        self._attr_translation_placeholders = {
+            "name": (labels or {}).get(str(number)) or str(number)
+        }
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.is_on is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        if (com := self.coordinator.data.communicator) is None:
+            return None
+        rows = com.inputs if self._channel == "inputs" else com.outputs
+        return rows[self._index] if self._index < len(rows) else None
