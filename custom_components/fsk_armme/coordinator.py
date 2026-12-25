@@ -17,6 +17,7 @@ from pyfskelec import (
     PanelOpenNotSentError,
     PanelOpenRejectedError,
     PanelSessionError,
+    PartitionStateRejectedError,
     PartitionStatus,
     ZoneStatus,
     bypass_blocked_reason as sdk_bypass_blocked_reason,
@@ -482,29 +483,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 translation_domain=DOMAIN, translation_key="rejected"
             )
 
-    async def _async_refresh_refusal(self, previous: MonitoringSnapshot) -> None:
-        """Read once after a legacy SDK refusal, unless a newer poll already won."""
-        async with self._transaction:
-            if (
-                self._closing
-                or self._needs_rediscovery
-                or self.entry.state is not ConfigEntryState.LOADED
-                or self.entry.runtime_data is not self
-                or self.entry.data is not self._entry_data
-                or self.entry.options is not self._entry_options
-                or not self.last_update_success
-                or self.data is not previous
-            ):
-                return
-        # Older SDKs use one error for pre-write and provider refusals.
-        # Don't announce an outage for a refusal. A failed refresh will
-        # mark the data unavailable through the normal coordinator path.
-        await self.async_refresh()
-
     @asynccontextmanager
-    async def _command(
-        self, pin: str, partition: int, *, mode: bool = False
-    ) -> AsyncIterator[None]:
+    async def _command(self, pin: str, partition: int) -> AsyncIterator[None]:
         """Translate failures without logging provider messages or retrying a write."""
         async with self._transaction:
             preparing = True
@@ -543,17 +523,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     translation_domain=DOMAIN, translation_key="rejected"
                 ) from None
             except CommandRejectedError as err:
-                if mode:
-                    # A state-based refusal is not a rejected PIN or an
-                    # uncertain write. Only accept an actual SDK observation.
-                    status = getattr(err, "status", None)
-                    if isinstance(status, PartitionStatus):
-                        self._publish_partition(partition, status)
-                    else:
-                        # SDK 0.3.5 has no observed row on a refusal.
-                        self.hass.async_create_task(
-                            self._async_refresh_refusal(self.data), eager_start=False
-                        )
+                if isinstance(err, PartitionStateRejectedError):
+                    # The SDK observed this row before rejecting the write.
+                    self._publish_partition(partition, err.status)
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="rejected"
                 ) from None
@@ -592,7 +564,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="invalid_code"
             )
-        async with self._command(pin, number, mode=True):
+        async with self._command(pin, number):
             if not self.can_control(number) or self.partition_status(number) is None:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="rejected"

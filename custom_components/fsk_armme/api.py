@@ -57,12 +57,6 @@ class PanelIdentityError(ArmMERequestError):
     """The requested device and the provider's metadata disagree."""
 
 
-def _valid_names(value: object) -> bool:
-    return isinstance(value, dict) and all(
-        isinstance(key, str) and isinstance(label, str) for key, label in value.items()
-    )
-
-
 async def async_get_panel_metadata(
     client: AsyncArmMEClient,
     device: DeviceSummary,
@@ -85,39 +79,10 @@ async def async_get_panel_metadata(
         return device, DeviceConfigNames.from_json_string(None)
     if not device.serial_no and properties.serial_no:
         device = replace(device, serial_no=properties.serial_no)
-    names = properties.names_for(device.device_id)
-    # 0.3.5 passes malformed maps through. Newer SDKs sanitize each map
-    # independently and report what was discarded via invalid_fields.
-    if verify and (
-        bool(getattr(names, "invalid_fields", None))
-        or any(
-            value is not None and not _valid_names(value)
-            for value in (
-                names.partition_names,
-                names.zone_names,
-                names.input_names,
-                names.output_names,
-                names.user_names,
-                names.button_names,
-                names.panel_output_names,
-            )
-        )
-    ):
+    names = properties.names_for(device.device_id, serial_no=device.serial_no)
+    if verify and names.invalid_fields:
         raise PanelIdentityError("Cannot verify panel labels")
-    return device, replace(
-        names,
-        partition_names=names.partition_names
-        if _valid_names(names.partition_names)
-        else None,
-        zone_names=names.zone_names if _valid_names(names.zone_names) else {},
-        input_names=names.input_names if _valid_names(names.input_names) else None,
-        output_names=names.output_names if _valid_names(names.output_names) else None,
-        user_names=names.user_names if _valid_names(names.user_names) else {},
-        button_names=names.button_names if _valid_names(names.button_names) else None,
-        panel_output_names=names.panel_output_names
-        if _valid_names(names.panel_output_names)
-        else None,
-    )
+    return device, names
 
 
 def create_client(

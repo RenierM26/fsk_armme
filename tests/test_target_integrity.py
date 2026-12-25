@@ -105,6 +105,21 @@ async def test_rejected_arm_when_triggered(
     assert observed == "triggered"
 
 
+@pytest.mark.usefixtures("entry")
+async def test_refused_mode_uses_one_session(hass: HomeAssistant, panel: Panel) -> None:
+    """Publish the observed mode without a second session or an arm write."""
+    panel.partitions[1]["AwayArmed"] = True
+    panel.calls.clear()
+    with pytest.raises(HomeAssistantError):
+        await command(hass, GARAGE, "alarm_arm_home")
+    await hass.async_block_till_done()
+
+    assert require_state(hass, GARAGE).state == "armed_away"
+    assert panel.calls["Open"] == panel.calls["Close"] == 1
+    assert panel.calls["PartitionStatusAll"] == 1
+    assert panel.calls["StayArm"] == panel.calls["ZoneStatus"] == 0
+
+
 async def test_serial_disagreement(hass: HomeAssistant, panel: Panel) -> None:
     """Do not label controls with another serial's properties."""
     properties(

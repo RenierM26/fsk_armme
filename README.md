@@ -54,7 +54,7 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs [pyfskelec 0.3.5](https://pypi.org/project/pyfskelec/0.3.5/)
+Home Assistant installs [pyfskelec 0.3.6](https://pypi.org/project/pyfskelec/0.3.6/)
 with async support automatically. If you used a PR preview, replace the
 entire component and restart Home Assistant. No manual SDK update is needed.
 

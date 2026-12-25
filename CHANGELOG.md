@@ -3,8 +3,9 @@
 ## Unreleased
 
 - Verify the account assignment, panel identity and labels before controls.
-  Refuse unverifiable targets without replaying commands. Refresh status
-  after a state-based refusal, and keep PIN and session safeguards separate.
+  Refuse unverifiable targets without replaying commands. Use pyfskelec
+  0.3.6 to show the state that prevented a mode change without opening
+  another session. PIN and session safeguards remain separate.
 - Recheck setup and new monitoring targets before saving. Stale names
   disable controls until rediscovery, even if Configure is cancelled.
   Other settings can still be saved offline. Invalid optional labels
