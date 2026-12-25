@@ -34,6 +34,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         entity_domain=Platform.ALARM_CONTROL_PANEL,
         schema={probatio.Required("profile"): _validate_profile},
         func="async_arm_stay_profile",
+        admin_only=True,
         required_features=[AlarmControlPanelEntityFeature.ARM_HOME],
     )
     return True

@@ -75,8 +75,10 @@ refer to. Review any automations using them before changing partitions.
 
 ArmME lists partitions during setup without opening a panel session.
 The list shows the panel's names and numbers when available. If the count
-is unknown, enter a positive whole number. Setup checks the panel's
-reported limit again before opening a session.
+is unknown, enter a positive whole number. Setup checks your selection
+against the account, reported limit and current labels before the first
+session. If a selected name changed, review the new name and number and
+select the partition again. Missing labels fall back to numbers.
 
 Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**:
 
@@ -101,8 +103,9 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   snapshot, including each additional partition. Maximum: 86400 seconds.
 
 Before changing the primary partition or adding a monitored partition,
-ArmME checks the latest names with the cloud service without opening a
-panel session. If a selected name changed, nothing is saved. Check the
+ArmME verifies panel identity, current capacity, partition access and
+names with the cloud service without opening a panel session. If a
+selected name changed, nothing is saved. Check the
 updated names and numbers and select the partitions again. If the lookup
 fails, keep the current targets to save other settings, including read-only
 mode, while offline.
@@ -159,9 +162,18 @@ Short-lived changes between polls may not be observed.
 
 ## Controls and safety
 
-- The integration checks panel capabilities and partition access. Home uses
-  stay profile 1. Night uses sleep, when supported. The SDK checks support and
-  current state again before writing. It skips an already satisfied request.
+- Before each control action, ArmME fetches the current account assignment,
+  panel identity, capabilities and labels. If it cannot verify the target,
+  it does not send the panel code or command for that action. If labels
+  changed, controls remain unavailable until metadata refreshes, even if you
+  cancel Configure. Entity IDs stay the same.
+- Once a panel reports a serial number, the entry remembers it. A different
+  serial at the same device ID or conflicting serials stop access. Confirm
+  any hardware replacement before configuring a new panel.
+- Home uses stay profile 1. Night uses sleep, when supported. The SDK checks
+  support and current state before writing. It skips an already satisfied
+  request. If the panel state prevents arming, Home Assistant updates the
+  status without retrying the command.
 - If no action code is supplied, the integration uses the configured panel
   code. Bypass switches use that stored code too. Restrict access to these
   entities and protect your Home Assistant configuration and backups.
@@ -172,8 +184,9 @@ Short-lived changes between polls may not be observed.
 
 ### Numbered stay profiles
 
-Use **FSK ArmME (MiFalcon): Arm a stay profile** for a partition that
-supports multiple stay profiles. Replace the example entity with the
+**FSK ArmME (MiFalcon): Arm a stay profile** requires administrator
+access for user calls. This restriction does not change permissions for
+standard alarm actions. Replace the example entity with the
 intended alarm partition:
 
 ```yaml

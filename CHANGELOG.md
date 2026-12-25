@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Verify the account assignment, panel identity and labels before controls.
+  Refuse unverifiable targets without replaying commands. Refresh status
+  after a state-based refusal, and keep PIN and session safeguards separate.
+- Recheck setup and new monitoring targets before saving. Stale names
+  disable controls until rediscovery, even if Configure is cancelled.
+  Other settings can still be saved offline. Invalid optional labels
+  no longer prevent entities from loading.
+- Keep the first verified serial when a device was added by ID. Conflicting
+  serials block access. Existing entry and entity IDs are unchanged.
+- User calls to `fsk_armme.arm_stay_profile` now require administrator access.
+  Standard alarm permissions are unchanged. No manual SDK update is needed.
 - Zone and partition binary sensors now treat unexpected non-boolean SDK
   flags as unavailable instead of displaying a potentially incorrect state.
 

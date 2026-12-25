@@ -1,12 +1,12 @@
 """One HTTPS polling and command lifecycle per ArmME config entry."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
 import logging
-from typing import Literal
+from typing import Any, Literal
 
 from pyfskelec import (
     ArmMEAuthError,
@@ -42,15 +42,15 @@ from homeassistant.helpers.update_coordinator import (
 )
 
 from .api import (
-    async_get_panel_names,
+    PanelIdentityError,
+    async_get_bound_panel,
     configured_partition,
     create_client,
-    matches_entry,
 )
 from .const import (
     COMMUNICATOR_INTERVAL,
     CONF_COM_INTERVAL,
-    CONF_DEVICE_ID,
+    CONF_DEVICE_SERIAL,
     CONF_EXTRA_PARTITIONS,
     CONF_PANEL_CODE,
     CONF_READ_ONLY,
@@ -71,6 +71,8 @@ type Mode = Literal["stay", "away", "sleep", "disarm"]
 class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     """Share immutable snapshots; never retain a panel session ID."""
 
+    _entry_data: Mapping[str, Any]
+    _entry_options: Mapping[str, Any]
     client: AsyncArmMEClient
     device: DeviceSummary
     names: DeviceConfigNames
@@ -139,13 +141,12 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         )
         try:
             await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
-            device = await client.get_device_by_id(int(data[CONF_DEVICE_ID]))
-            if device is None or not matches_entry(device, data):
-                raise ConfigEntryError(
-                    translation_domain=DOMAIN, translation_key="device_missing"
-                )
-            names = await async_get_panel_names(client, device.device_id)
+            device, names = await async_get_bound_panel(client, data)
             capability = await client.get_device_capability(device.device_id)
+        except PanelIdentityError:
+            raise ConfigEntryError(
+                translation_domain=DOMAIN, translation_key="device_missing"
+            ) from None
         except ArmMEAuthError:
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="auth"
@@ -172,6 +173,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             or self.entry.options is not options
         ):
             raise UpdateFailed("Entry changing")
+        if device.serial_no and not data.get(CONF_DEVICE_SERIAL):
+            # Bind a late serial without changing the v1 device or entity IDs.
+            self.hass.config_entries.async_update_entry(
+                self.entry, data={**data, CONF_DEVICE_SERIAL: device.serial_no}
+            )
+        self._entry_data = self.entry.data
+        self._entry_options = options
         self.client = client
         self.device = device
         self.names = names
@@ -406,24 +414,103 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Registration is independent of permission to send a verified command."""
         return self.bypass_blocked_reason is None and 1 <= zone <= self.capability.zones
 
-    @asynccontextmanager
-    async def _command(self, pin: str) -> AsyncIterator[None]:
-        """Translate failures without logging provider messages or retrying a write."""
+    @callback
+    def async_invalidate_metadata(self) -> None:
+        """Stop commands immediately, even if a Configure flow is abandoned."""
+        self._needs_rediscovery = True
+        self.async_set_update_error(
+            HomeAssistantError(translation_domain=DOMAIN, translation_key="unavailable")
+        )
+
+    def _check_command_entry(self) -> None:
+        """Check the entry that supplied this client's credentials and targets."""
+        if self.read_only:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="read_only"
+            )
+        if configured_partition(self.entry) != self.partition:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="rejected"
+            )
+        if (
+            self._closing
+            or self._needs_rediscovery
+            or not self.last_update_success
+            or self.entry.state is not ConfigEntryState.LOADED
+            or self.entry.runtime_data is not self
+            or self.entry.data is not self._entry_data
+            or self.entry.options is not self._entry_options
+            or blocked_reason(self.entry)
+        ):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="unavailable"
+            )
+
+    async def _async_check_target(self, partition: int) -> None:
+        """Recheck the live account under the transaction lock, without a PIN."""
+        self._check_command_entry()
+        if not self.can_control(partition):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="rejected"
+            )
+        device_id = self.device.device_id
+        capability = await self.client.get_device_capability(device_id)
+        device, names = await async_get_bound_panel(
+            self.client, self._entry_data, verify=True
+        )
+        self._check_command_entry()
+        if (
+            device.device_type_id != self.device.device_type_id
+            or capability.device_type_id != device.device_type_id
+            or device.serial_no != self.device.serial_no
+        ):
+            raise PanelIdentityError("Changed control identity")
+        if (
+            device.name != self.device.name
+            or names.partition_names != self.names.partition_names
+            or names.zone_names != self.names.zone_names
+        ):
+            raise PanelIdentityError("Changed control labels")
+        if device != self.device or capability != self.capability:
+            self.device = device
+            self.capability = capability
+            self._last_published = None
+            self.async_update_listeners()
+        if not self.can_control(partition):
+            self._needs_rediscovery = True
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="rejected"
+            )
+
+    async def _async_refresh_refusal(self, previous: MonitoringSnapshot) -> None:
+        """Read once after a legacy SDK refusal, unless a newer poll already won."""
         async with self._transaction:
-            if self.read_only:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="read_only"
-                )
             if (
                 self._closing
                 or self._needs_rediscovery
+                or self.entry.state is not ConfigEntryState.LOADED
+                or self.entry.runtime_data is not self
+                or self.entry.data is not self._entry_data
+                or self.entry.options is not self._entry_options
                 or not self.last_update_success
-                or blocked_reason(self.entry)
+                or self.data is not previous
             ):
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="unavailable"
-                )
+                return
+        # Older SDKs use one error for pre-write and provider refusals.
+        # Don't announce an outage for a refusal. A failed refresh will
+        # mark the data unavailable through the normal coordinator path.
+        await self.async_refresh()
+
+    @asynccontextmanager
+    async def _command(
+        self, pin: str, partition: int, *, mode: bool = False
+    ) -> AsyncIterator[None]:
+        """Translate failures without logging provider messages or retrying a write."""
+        async with self._transaction:
+            preparing = True
             try:
+                await self._async_check_target(partition)
+                preparing = False
                 yield
             except asyncio.CancelledError as err:
                 # A cancelled write may still have reached the panel.
@@ -450,7 +537,23 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="rejected"
                 ) from None
-            except CommandRejectedError:
+            except PanelIdentityError:
+                self.async_invalidate_metadata()
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="rejected"
+                ) from None
+            except CommandRejectedError as err:
+                if mode:
+                    # A state-based refusal is not a rejected PIN or an
+                    # uncertain write. Only accept an actual SDK observation.
+                    status = getattr(err, "status", None)
+                    if isinstance(status, PartitionStatus):
+                        self._publish_partition(partition, status)
+                    else:
+                        # SDK 0.3.5 has no observed row on a refusal.
+                        self.hass.async_create_task(
+                            self._async_refresh_refusal(self.data), eager_start=False
+                        )
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="rejected"
                 ) from None
@@ -465,7 +568,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     self._needs_rediscovery = True
                     key = (
                         "cannot_connect"
-                        if isinstance(err, PanelOpenNotSentError)
+                        if preparing or isinstance(err, PanelOpenNotSentError)
                         else "unconfirmed"
                     )
                 error = HomeAssistantError(
@@ -489,7 +592,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="invalid_code"
             )
-        async with self._command(pin):
+        async with self._command(pin, number, mode=True):
             if not self.can_control(number) or self.partition_status(number) is None:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="rejected"
@@ -505,19 +608,20 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             status = await self.client.set_partition_mode(
                 self.device, pin, partition=number, mode=mode, stay_id=stay_id
             )
-            parts = list(self.data.partitions)
-            parts[number - 1] = status
-            self._publish_observation(replace(self.data, partitions=tuple(parts)))
+            self._publish_partition(number, status)
+
+    @callback
+    def _publish_partition(self, number: int, status: PartitionStatus) -> None:
+        """Update only the partition verified by this transaction."""
+        parts = list(self.data.partitions)
+        parts[number - 1] = status
+        self._publish_observation(replace(self.data, partitions=tuple(parts)))
 
     async def async_set_bypass(self, number: int, bypass: bool) -> None:
         """Always let the SDK start a new verified transaction for a zone."""
         pin = self.entry.data[CONF_PANEL_CODE]
-        async with self._command(pin):
-            if (
-                configured_partition(self.entry) != self.partition
-                or not self.can_bypass(number)
-                or self.zone_status(number) is None
-            ):
+        async with self._command(pin, self.partition):
+            if not self.can_bypass(number) or self.zone_status(number) is None:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="rejected"
                 )
