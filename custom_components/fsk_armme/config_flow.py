@@ -25,6 +25,7 @@ from homeassistant.helpers.selector import (
 )
 from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary, valid_panel_code
 from pyfskelec.async_client import AsyncArmMEClient
+from pyfskelec.models import DeviceConfigNames
 
 from .api import (
     async_get_panel_names,
@@ -356,6 +357,35 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
 
     _original_options: Mapping[str, Any] | None = None
     _displayed_labels: dict[int, str]
+    _refreshed: tuple[DeviceConfigNames, list[SelectOptionDict]] | None = None
+
+    def _selection_changed(self, selected: set[int], choices: list[SelectOptionDict]) -> bool:
+        """Compare only the selected targets, including the numeric fallback."""
+        labels = {int(o["value"]): o["label"] for o in choices}
+        return any(self._displayed_labels.get(n) != labels.get(n) for n in selected)
+
+    async def _async_fresh_choices(
+        self, data: Mapping[str, Any], limit: int
+    ) -> list[SelectOptionDict] | None:
+        """Check properties without a PIN or waiting on the coordinator's session lock."""
+        client = create_client(self.hass)
+        device_id = int(data[CONF_DEVICE_ID])
+        try:
+            await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
+            properties = await client.get_device_properties(device_id)
+        except ArmMEAuthError, ArmMERequestError:
+            return None
+        serial = data.get(CONF_DEVICE_SERIAL)
+        if properties.device_id != device_id or (
+            serial and properties.serial_no and properties.serial_no != serial
+        ):
+            return None
+        names = properties.names_for(device_id).partition_names
+        if names is not None and (
+            not isinstance(names, Mapping) or not all(isinstance(v, str) for v in names.values())
+        ):
+            return None
+        return _partition_choices(limit, names or {})
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         entry = self.config_entry
@@ -371,30 +401,35 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         seconds = entry.options.get(CONF_UPDATE_INTERVAL, _DEFAULT_SECONDS)
         com = entry.options.get(CONF_COM_INTERVAL, _DEFAULT_COM)
         read_only = entry.options.get(CONF_READ_ONLY, False) is not False
-        extra = entry.options.get(CONF_EXTRA_PARTITIONS, [])
-        limit = 0
-        choices: list[SelectOptionDict] = []
-        extras: list[SelectOptionDict] = []
-        if entry.state is ConfigEntryState.LOADED:
-            coordinator = entry.runtime_data
-            limit = coordinator.capability.partitions
-            choices = _partition_choices(limit, coordinator.names.partition_names or {})
-            extras = [
-                o for o in choices if coordinator.device.has_partition_access(int(o["value"]))
-            ]
-        labels = {int(o["value"]): o["label"] for o in choices}
+        saved_extra = entry.options.get(CONF_EXTRA_PARTITIONS, [])
+        extra = saved_extra
+        state = entry.state
+        coordinator = entry.runtime_data if state is ConfigEntryState.LOADED else None
+        limit = coordinator.capability.partitions if coordinator else 0
+        names = coordinator.names if coordinator else None
+        # A retry can show newer labels than the coordinator. Keep those choices
+        # local to this form, and only until the next discovery.
+        if self._refreshed and self._refreshed[0] is names:
+            choices = self._refreshed[1]
+        else:
+            choices = _partition_choices(limit, names.partition_names or {}) if names else []
+        accessible = {
+            int(o["value"])
+            for o in choices
+            if coordinator and coordinator.device.has_partition_access(int(o["value"]))
+        }
         errors = {}
         if user_input is not None:
             # Rediscovery can replace the coordinator without changing entry.options.
             # Compare only submitted choices, before applying the new panel limit.
             selected_ids = {int(n) for n in user_input.get(CONF_EXTRA_PARTITIONS, ())}
-            if not selected_ids.issubset(int(o["value"]) for o in extras):
+            if not selected_ids.issubset(accessible):
                 return self.async_abort(reason="options_changed")
             if CONF_EXTRA_PARTITIONS in user_input:
                 extra = sorted(selected_ids)
             if (primary := whole_number(user_input[CONF_PARTITION])) is not None:
                 selected_ids.add(primary)
-            if any(self._displayed_labels.get(n) != labels.get(n) for n in selected_ids):
+            if self._selection_changed(selected_ids, choices):
                 return self.async_abort(reason="options_changed")
 
             target = partition_number(user_input[CONF_PARTITION], limit)
@@ -412,7 +447,28 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 errors[CONF_UPDATE_INTERVAL] = "interval_too_short"
             elif cache is None or not 0 <= cache <= 86400:
                 errors[CONF_COM_INTERVAL] = "invalid_communicator_interval"
-            else:
+            elif target != current or any(n != target and n not in saved_extra for n in extra):
+                data = entry.data
+                fresh = await self._async_fresh_choices(data, limit)
+                # Another save, reload or discovery may have won during the lookup.
+                if (
+                    self.hass.config_entries.async_get_entry(entry.entry_id) is not entry
+                    or entry.options is not self._original_options
+                    or entry.data is not data
+                    or entry.state is not state
+                    or (coordinator is not None and entry.runtime_data is not coordinator)
+                    or (coordinator is not None and coordinator.names is not names)
+                ):
+                    return self.async_abort(reason="options_changed")
+                if fresh is None:
+                    errors["base"] = "cannot_verify_partition"
+                elif self._selection_changed(selected_ids, fresh):
+                    errors["base"] = "partition_names_changed"
+                    choices = fresh
+                    if names is not None:
+                        self._refreshed = (names, fresh)
+
+            if not errors:
                 return self.async_create_entry(
                     title="",
                     data={
@@ -424,7 +480,11 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                         CONF_EXTRA_PARTITIONS: [n for n in extra if n != target],
                     },
                 )
-            partition = target or current
+            # Never preselect a target the user hasn't verified.
+            if "base" in errors:
+                extra = saved_extra
+            else:
+                partition = target or current
             seconds = interval if interval is not None else seconds
             com = cache if cache is not None else com
         fields: dict[Any, Any] = {
@@ -435,7 +495,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             probatio.Required(CONF_COM_INTERVAL, default=str(com)): probatio.Coerce(str),
             probatio.Required(CONF_READ_ONLY, default=read_only): bool,
         }
-        if extras:
+        if accessible:
+            extras = [o for o in choices if int(o["value"]) in accessible]
             selected = [o["value"] for o in extras if int(o["value"]) in extra]
             fields[probatio.Optional(CONF_EXTRA_PARTITIONS, default=selected)] = SelectSelector(
                 SelectSelectorConfig(
@@ -443,7 +504,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 )
             )
         # A validation retry presents a new set of labels to the user.
-        self._displayed_labels = labels
+        self._displayed_labels = {int(o["value"]): o["label"] for o in choices}
         return self.async_show_form(
             step_id="init",
             description_placeholders={"current": str(current) if current else "—"},

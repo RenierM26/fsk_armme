@@ -99,10 +99,16 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   timer. The default is 300 seconds; 0 requests fresh data on every
   snapshot, including each additional partition. Maximum: 86400 seconds.
 
-If someone saves different options or a selected partition is renamed or
-removed while your form is open, ArmME closes the form without saving.
-Reopen **Configure** and check the partition names and numbers. A rename
-of an unselected partition does not interrupt your edits.
+Before changing the primary partition or adding a monitored partition,
+ArmME checks the latest names with the cloud service without opening a
+panel session. If a selected name changed, nothing is saved. Check the
+updated names and numbers and select the partitions again. If the lookup
+fails, keep the current targets to save other settings, including read-only
+mode, while offline.
+
+If someone saves different options or Home Assistant discovers a change
+to a selected partition while your form is open, reopen **Configure** and
+review the choices. Renaming an unselected partition won't interrupt your edits.
 
 ## Device preview
 
