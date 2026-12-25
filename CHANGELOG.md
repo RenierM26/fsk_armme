@@ -21,7 +21,9 @@
   by default), reported bypass state for non-controllable zones and a
   configurable communicator cache (default five minutes).
 - Resume polling automatically when a connection failure prevents Open
-  from being sent. Recheck the panel identity and permissions on reconnect.
+  from being sent. Recheck the panel identity and permissions on reconnect,
+  including after token renewal or command preparation fails. Refresh
+  arm modes, bypass availability and entity names after rediscovery.
   Allow a brief interruption while connecting for Close without resending
   a delivered request or replaying a command. For a block saved by 0.2.0,
   [confirm the session ended and use Reconfigure](README.md#session-recovery).

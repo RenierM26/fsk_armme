@@ -54,6 +54,36 @@ async def test_unreachable_host_recovers_on_poll(hass, entry, panel, monkeypatch
     assert panel.calls["Open"] == panel.calls["Close"] == 2
 
 
+@pytest.mark.parametrize("stage", ["token", "capability", "extra"])
+async def test_rediscovery_after_failed_preparation(hass, entry, panel, monkeypatch, stage):
+    """Re-read discovery data before the next session, including in multi-partition polls."""
+    if stage == "extra":
+        await configure(hass, entry, extra_partitions=["1"])
+    coordinator = entry.runtime_data
+    panel.calls.clear()
+    if stage == "capability":
+        panel.fail["GetDeviceCapability"] = 503, {}
+        with pytest.raises(HomeAssistantError):
+            await coordinator.async_set_mode(2, "away", None)
+    else:
+        expired = async_client.monotonic() + 3601
+        monkeypatch.setattr(async_client, "monotonic", lambda: expired)
+        panel.fail["Token"] = 503, {}
+        await coordinator.async_refresh()
+    assert not coordinator.last_update_success
+    assert CONF_SESSION_UNCONFIRMED not in entry.data
+    assert panel.calls["Open"] == 0
+    panel.fail.clear()
+    panel.calls.clear()
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert entry.runtime_data is coordinator
+    assert coordinator.last_update_success
+    assert panel.calls["list"] == panel.calls["GetDeviceCapability"] == 1
+    assert panel.calls["Open"] == panel.calls["Close"] == (2 if stage == "extra" else 1)
+    assert panel.calls["AwayArm"] == 0
+
+
 async def test_first_open_offline_uses_ha_setup_retry(hass, entry, panel, monkeypatch):
     """Network loss between discovery and the first Open is a retry, not a setup error."""
     fail_connections(monkeypatch, "Open", 1)
@@ -313,6 +343,25 @@ async def test_reconnect_honors_revoked_extra_access(hass, entry, panel, monkeyp
     assert panel.calls["Open"] == panel.calls["Close"] == panel.calls["ZoneStatus"] == 1
     assert hass.states.get(other).state == "unavailable"
     assert hass.states.get(GARAGE).state == "disarmed"
+
+
+async def test_access_change_during_optional_read_stops_batch(hass, entry, panel):
+    """A changed set of targets must not be mixed into an existing poll."""
+    await configure(hass, entry, extra_partitions=["1"])
+    coordinator = entry.runtime_data
+    panel.calls.clear()
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 2}]
+    panel.fail["ZoneStatus"] = 503, {}
+    await coordinator.async_refresh()
+    assert not coordinator.last_update_success
+    assert coordinator.extra_partitions == ()
+    assert panel.calls["Open"] == panel.calls["Close"] == 1
+    assert panel.calls["list"] == 1
+    panel.fail.clear()
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert coordinator.extra_zones == {}
+    assert panel.calls["Open"] == panel.calls["Close"] == 2
 
 
 async def test_lost_close_after_reconnect_reports_repair(hass, entry, panel, monkeypatch):

@@ -187,18 +187,26 @@ saved code or an uncertain session under **Settings → System → Repairs**.
 Dismissing the notice does not unlock the panel. Follow the matching
 recovery steps below. The issue clears after a successful first refresh.
 
-**The internet connection dropped (unreleased).** If Home Assistant could
-not establish a connection to send Open, the poll stops and entities become
-unavailable. The next scheduled poll signs in again and checks the panel
-identity and partition access before reading status. During setup, Home
-Assistant schedules its own retry. Neither case creates a new Repair.
+**The internet connection dropped (unreleased).** If the connection fails
+while renewing a token, checking command capabilities or connecting for
+Open, entities become unavailable. The next scheduled poll signs in again
+and checks the panel identity and partition access before reading status.
+During setup, Home Assistant schedules its own retry. Neither case creates
+a new Repair. Commands are never queued for later.
+
+After reconnecting, arm modes and bypass availability reflect the current
+permissions and capabilities. A read-only bypass sensor becomes unavailable
+when its switch works again. If device details or entity labels changed,
+Home Assistant reloads the entry once after a successful read to refresh
+cached names. Entity IDs stay the same.
 
 If the connection drops mid-session, the SDK allows a short time
 to connect for Close, within the original request timeout. It never
 resends a delivered Close or replays an alarm command. A failed read can
 recover on the next poll when Close was confirmed. If only an additional
-zone read fails and cleanup is confirmed, just that partition's extra
-sensors become unavailable and the primary poll can continue.
+zone read fails and cleanup is confirmed, the primary poll can continue
+after rediscovery confirms the same monitored partitions. Otherwise the
+poll stops rather than mixing reports from different sets of partitions.
 
 **Open or Close was unconfirmed.** If a request may have arrived but its
 reply was lost, or an open session could not be closed, the integration

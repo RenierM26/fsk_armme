@@ -102,6 +102,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         # Extend the SDK transaction boundary through state publication and unload.
         self._transaction = asyncio.Lock()
         self._closing = False
+        self._entity_labels: tuple[object, ...] | None = None
         self._last_published: (
             tuple[bool, MonitoringSnapshot | None, dict[int, tuple[ZoneStatus, ...]]] | None
         ) = None
@@ -116,7 +117,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         super().async_update_listeners()
 
     async def _async_setup(self) -> None:
-        """Resolve identity and capabilities at startup or after an unsent Open."""
+        """Resolve identity and capabilities at startup and before resuming polling."""
+        state = self.entry.state
         data = self.entry.data
         options = self.entry.options
         if not valid_panel_code(data[CONF_PANEL_CODE]):
@@ -146,13 +148,20 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
 
         # A reload or credential change can start while reconnecting. Do not
         # combine the old login with a replacement PIN or changed targets.
-        if self._closing or self.entry.data is not data or self.entry.options is not options:
+        if (
+            self._closing
+            or self.entry.state is not state
+            or self.entry.data is not data
+            or self.entry.options is not options
+        ):
             raise UpdateFailed("Entry changing")
         self.client = client
         self.device = device
         self.names = names
         self.capability = capability
         self._needs_rediscovery = False
+        # Access and capabilities can change even if all status rows match.
+        self._last_published = None
 
         # The primary keeps the v1 IDs and remains the sole bypass target.
         # Extra targets are opt-in and rechecked against current metadata on every load.
@@ -209,8 +218,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             if reason := blocked_reason(self.entry):
                 raise UpdateFailedUnreachable(translation_domain=DOMAIN, translation_key=reason)
             if self._needs_rediscovery:
-                # Only an unsent Open permits reconnecting on a later poll.
-                # Recheck panel identity and access before using the saved PIN.
+                # An uncertain session or refused Open is blocked above.
+                # Recheck identity and access before resuming normal polling.
                 await self._async_setup()
                 if self.entry.state is not ConfigEntryState.LOADED:
                     raise UpdateFailed("Entry changing")
@@ -227,9 +236,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     except PanelSessionError, PanelOpenRejectedError, PanelOpenNotSentError:
                         raise
                     except ArmMERequestError:
-                        # A failed optional read with confirmed cleanup only
-                        # invalidates this partition's zone sensors.
-                        pass
+                        # 0.3.4 also uses this error for failed token renewal
+                        # before Open. Rediscover before the next session.
+                        self._needs_rediscovery = True
                     else:
                         if observed.partition_available:
                             extra[number] = observed.zones
@@ -240,11 +249,18 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                         or pin != self.entry.data[CONF_PANEL_CODE]
                     ):
                         raise UpdateFailed("Entry changing")
+                    if self._needs_rediscovery:
+                        targets = self.extra_partitions
+                        await self._async_setup()
+                        if self.extra_partitions != targets:
+                            # Do not combine rows from different access scopes.
+                            raise UpdateFailed("Monitored partitions changed")
                 # Read primary last so controls use the latest full panel report.
                 primary = await self.client.read_snapshot(
                     self.device, pin, partition=self.partition
                 )
                 self.extra_zones = extra
+                self._check_entity_labels()
                 return primary
             except asyncio.CancelledError as err:
                 self._record_cancellation(pin, err)
@@ -271,9 +287,38 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     translation_domain=DOMAIN, translation_key=key
                 ) from None
             except ArmMERequestError:
+                # The published SDK may not distinguish preparation from a
+                # failed read with confirmed cleanup. Neither warrants a replay.
+                self._needs_rediscovery = True
                 raise UpdateFailed(
                     translation_domain=DOMAIN, translation_key="cannot_connect"
                 ) from None
+
+    @callback
+    def _check_entity_labels(self) -> None:
+        """Rebuild cached names and translation placeholders after a successful read."""
+        labels = (
+            self.device.name,
+            self.device.device_type_name,
+            self.device.version_panel or self.device.version_com,
+            self.names.partition_names,
+            self.names.zone_names,
+            self.names.input_names,
+            self.names.output_names,
+        )
+        if self._entity_labels is None:
+            self._entity_labels = labels
+        elif (
+            labels != self._entity_labels
+            and not self._closing
+            and self.entry.state is ConfigEntryState.LOADED
+            and self.entry.runtime_data is self
+            and not self.hass.is_stopping
+        ):
+            # Never await reload under the transaction lock or accept work
+            # against labels that no longer describe the current targets.
+            self._closing = True
+            self.hass.config_entries.async_schedule_reload(self.entry.entry_id)
 
     def partition_status(self, number: int) -> PartitionStatus | None:
         """Never substitute the first partition for a missing row."""
@@ -365,13 +410,18 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 ) from None
             except ArmMERequestError as err:
                 # A write may have reached the panel. Do not present old data as current.
-                key = "unconfirmed"
-                if isinstance(err, PanelOpenNotSentError):
-                    self._needs_rediscovery = True
-                    key = "cannot_connect"
-                elif isinstance(err, PanelSessionError):
+                if isinstance(err, PanelSessionError):
                     defer_session(self.hass, self.entry)
                     key = "session"
+                else:
+                    # Capability lookup and token renewal can fail before Open.
+                    # Do not infer that a command was unsent from a generic error.
+                    self._needs_rediscovery = True
+                    key = (
+                        "cannot_connect"
+                        if isinstance(err, PanelOpenNotSentError)
+                        else "unconfirmed"
+                    )
                 error = HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
                 self.async_set_update_error(error)
                 raise error from None

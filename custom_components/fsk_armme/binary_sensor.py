@@ -129,6 +129,13 @@ class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool | None:
+        if (
+            self._field == "bypassed"
+            and self._partition is None
+            and self.coordinator.can_bypass(self._number)
+        ):
+            # A reporting-only fallback must not duplicate a restored switch.
+            return None
         row = (
             self.coordinator.zone_status(self._number, self._partition)
             if self._is_zone
