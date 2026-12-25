@@ -10,16 +10,18 @@
   disable controls until rediscovery, even if Configure is cancelled.
   Other settings can still be saved offline. Invalid optional labels
   no longer prevent entities from loading.
-- Keep the first verified serial even when a command or a rejected
-  Configure change discovers it. A legacy null serial no longer blocks
-  setup. Conflicting serials still block access. Existing entry and
-  entity IDs are unchanged.
+- Keep the first verified serial even if setup later fails a capability
+  or partition check, a command is refused or Configure rejects a change.
+  A legacy null serial no longer blocks setup. Conflicting serials still
+  block access. Existing entry and entity IDs are unchanged.
 - Recheck partition access before each setup retry until the first
   successful panel read, even if initial validation succeeded. A denied
   partition no longer blocks commands on other authorized partitions.
   Drop revoked additional partitions' readings and skip their zone requests.
-  Recheck denied access so controls and additional zone monitoring can
-  recover without a reload or a command on another partition.
+  Recheck access on the first poll after 15 minutes when monitoring
+  additional partitions, including in read-only mode. Known denials use
+  the faster five-minute check so controls and monitoring can recover
+  without a reload or a command on another partition.
 - Distinguish authentication and connection errors from a missing panel
   during reconfiguration and reauthentication.
 - User calls to `fsk_armme.arm_stay_profile` now require administrator access.

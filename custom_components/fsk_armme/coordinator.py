@@ -67,6 +67,7 @@ from .transport import PanelTransport
 
 _LOGGER = logging.getLogger(__name__)
 _ACCESS_RECHECK_INTERVAL = timedelta(minutes=5).total_seconds()
+_EXTRA_ACCESS_INTERVAL = timedelta(minutes=15).total_seconds()
 
 type ArmmeConfigEntry = ConfigEntry[ArmmeDataUpdateCoordinator]
 type Mode = Literal["stay", "away", "sleep", "disarm"]
@@ -139,6 +140,17 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="invalid_code"
             )
+
+        def check_entry() -> None:
+            """Never combine an old login with replacement credentials or targets."""
+            if (
+                self._closing
+                or self.entry.state is not state
+                or self.entry.data is not data
+                or self.entry.options is not options
+            ):
+                raise UpdateFailed("Entry changing")
+
         try:
             if recheck_access:
                 # Checking assignments is not a reconnect. Keep the current
@@ -154,6 +166,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 )
                 await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
             device, names = await async_get_bound_panel(client, self.entry)
+            # The identity is verified even if capability or access checks fail.
+            check_entry()
+            async_bind_serial(self.hass, self.entry, device)
+            data = self.entry.data
+            if recheck_access:
+                # A later poll can retry with this login after a capability outage.
+                self._entry_data = data
             capability = await client.get_device_capability(device.device_id)
         except PanelIdentityError:
             raise ConfigEntryError(
@@ -179,17 +198,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 translation_domain=DOMAIN, translation_key="invalid_partition"
             )
 
-        # A reload or credential change can start while reconnecting. Do not
-        # combine the old login with a replacement PIN or changed targets.
-        if (
-            self._closing
-            or self.entry.state is not state
-            or self.entry.data is not data
-            or self.entry.options is not options
-        ):
-            raise UpdateFailed("Entry changing")
-        async_bind_serial(self.hass, self.entry, device)
-        self._entry_data = self.entry.data
+        check_entry()
+        self._entry_data = data
         self._entry_options = options
         self.client = client
         self.names = names
@@ -225,9 +235,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         }
 
     def _schedule_access_recheck(self, snapshot: MonitoringSnapshot) -> None:
-        """Keep checking denied targets even if Core hides their controls."""
-        if self._refresh_access_at is not None:
-            return
+        """Recheck monitored extras periodically and denied targets sooner."""
         targets = (
             self.partition,
             *self._entry_options.get(CONF_EXTRA_PARTITIONS, ()),
@@ -239,7 +247,17 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             and not self.device.has_partition_access(n)
             for n in targets
         ):
-            self._refresh_access_at = monotonic() + _ACCESS_RECHECK_INTERVAL
+            interval = _ACCESS_RECHECK_INTERVAL
+        elif self.extra_partitions:
+            interval = _EXTRA_ACCESS_INTERVAL
+        else:
+            return
+
+        # A newly reported denial can bring the check forward. Ordinary
+        # polls must never push an existing deadline further into the future.
+        deadline = monotonic() + interval
+        if self._refresh_access_at is None or deadline < self._refresh_access_at:
+            self._refresh_access_at = deadline
 
     async def _async_update_data(self) -> MonitoringSnapshot:
         """Let the SDK own open/read/close, including cancellation and optional COM."""

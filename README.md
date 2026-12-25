@@ -90,6 +90,10 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   primary to see more zones. Selecting the primary again has no effect.
   This does not change the per-partition alarm controls. If a partition
   becomes primary, its extra sensors stop updating; use the primary ones.
+  With extra monitoring enabled, ArmME rechecks access on the first poll
+  at or after 15 minutes, even in read-only mode. Between checks it uses
+  the last verified assignments. If the check fails, that poll skips all
+  panel sessions, including the primary, rather than using stale access.
 - **Read-only mode** blocks new arm, disarm and bypass commands for the
   entire entry. It also applies to automations and the stay-profile action.
   It does not cancel a command already in progress. Monitoring still opens
@@ -175,9 +179,10 @@ Short-lived changes between polls may not be observed.
   access. If access is still missing, ArmME checks again on the first
   poll after five minutes and repeats until access returns. Zone sensors
   wait for fresh readings; no command is replayed.
-- Once a panel reports a serial number, the entry remembers it. A different
-  serial at the same device ID or conflicting serials stop access. Confirm
-  any hardware replacement before configuring a new panel.
+- ArmME saves the first verified serial even if setup then fails to
+  confirm capabilities or partition access. The entry and entity IDs stay
+  the same. A different serial at the same device ID or conflicting serials
+  stop access. Confirm any hardware replacement before configuring a new panel.
 - Home uses stay profile 1. Night uses sleep, when supported. The SDK checks
   support and current state before writing. It skips an already satisfied
   request. If the panel state prevents arming, Home Assistant updates the
