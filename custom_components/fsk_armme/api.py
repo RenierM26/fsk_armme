@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from typing import Any
 
+from aiohttp import ClientSession
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -55,11 +56,14 @@ async def async_get_panel_names(client: AsyncArmMEClient, device_id: int) -> Dev
 
 
 def create_client(
-    hass: HomeAssistant, *, communicator_seconds: float = COMMUNICATOR_INTERVAL.total_seconds()
+    hass: HomeAssistant,
+    *,
+    communicator_seconds: float = COMMUNICATOR_INTERVAL.total_seconds(),
+    session: ClientSession | None = None,
 ) -> AsyncArmMEClient:
     """Borrow HA's connection pool; the client keeps tokens per entry."""
     return AsyncArmMEClient(
-        async_get_clientsession(hass),
+        session if session is not None else async_get_clientsession(hass),
         communicator_interval=communicator_seconds,
     )
 

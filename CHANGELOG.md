@@ -16,6 +16,11 @@
 - Add optional zone, alarm cause and communicator diagnostics (disabled
   by default), reported bypass state for non-controllable zones and a
   configurable communicator cache (default five minutes).
+- Resume polling automatically when a connection failure prevents Open
+  from being sent. Recheck the panel identity and permissions on reconnect.
+  Allow a brief interruption while connecting for Close without resending
+  a delivered request or replaying a command. For a block saved by 0.2.0,
+  [confirm the session ended and use Reconfigure](README.md#session-recovery).
 - Surface rejected panel access and unconfirmed sessions in Repairs.
   Dismissing a Repair applies only to that incident. Existing safety
   blocks and manual recovery requirements still apply.

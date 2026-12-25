@@ -186,17 +186,25 @@ saved code or an uncertain session under **Settings → System → Repairs**.
 Dismissing the notice does not unlock the panel. Follow the matching
 recovery steps below. The issue clears after a successful first refresh.
 
-**A poll failed or was cancelled.** Entities become unavailable. If only an
-additional zone read fails and session cleanup is confirmed, that
-partition's extra sensors become unavailable and the primary poll can
-continue. If the SDK
-confirmed cleanup, normal polling can recover automatically. Home Assistant
-never repeats a command or resends an earlier Close.
+**The internet connection dropped (unreleased).** If Home Assistant could
+not establish a connection to send Open, the poll stops and entities become
+unavailable. The next scheduled poll signs in again and checks the panel
+identity and partition access before reading status. During setup, Home
+Assistant schedules its own retry. Neither case creates a new Repair.
 
-**Open or Close was unconfirmed.** The integration blocks new sessions,
-even across reloads and restarts. A runtime failure appears as a setup
-error after five minutes. That timer does not contact the panel or prove
-that the old session expired.
+If the connection drops mid-session, the integration allows a short time
+to connect for Close, within the original request timeout. It never
+resends a delivered Close or replays an alarm command. A failed read can
+recover on the next poll when Close was confirmed. If only an additional
+zone read fails and cleanup is confirmed, just that partition's extra
+sensors become unavailable and the primary poll can continue.
+
+**Open or Close was unconfirmed.** If a request may have arrived but its
+reply was lost, or an open session could not be closed, the integration
+blocks new sessions, even across reloads and restarts. A runtime failure
+appears as a setup error after five minutes. That timer does not contact
+the panel or prove that the old session expired. Existing blocks from
+0.2.0 do not record whether Open was sent and still need confirmation:
 
 1. Verify independently that the previous session ended. **If you cannot
    verify this, leave the session blocked.**
