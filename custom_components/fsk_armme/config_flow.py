@@ -355,6 +355,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
     """Use HA's single reload path when options actually change."""
 
     _original_options: Mapping[str, Any] | None = None
+    _displayed_labels: dict[int, str]
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         entry = self.config_entry
@@ -381,14 +382,25 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             extras = [
                 o for o in choices if coordinator.device.has_partition_access(int(o["value"]))
             ]
+        labels = {int(o["value"]): o["label"] for o in choices}
         errors = {}
         if user_input is not None:
+            # Rediscovery can replace the coordinator without changing entry.options.
+            # Compare only submitted choices, before applying the new panel limit.
+            selected_ids = {int(n) for n in user_input.get(CONF_EXTRA_PARTITIONS, ())}
+            if not selected_ids.issubset(int(o["value"]) for o in extras):
+                return self.async_abort(reason="options_changed")
+            if CONF_EXTRA_PARTITIONS in user_input:
+                extra = sorted(selected_ids)
+            if (primary := whole_number(user_input[CONF_PARTITION])) is not None:
+                selected_ids.add(primary)
+            if any(self._displayed_labels.get(n) != labels.get(n) for n in selected_ids):
+                return self.async_abort(reason="options_changed")
+
             target = partition_number(user_input[CONF_PARTITION], limit)
             interval = whole_number(user_input[CONF_UPDATE_INTERVAL])
             cache = whole_number(user_input[CONF_COM_INTERVAL])
             read_only = user_input[CONF_READ_ONLY]
-            if extras and CONF_EXTRA_PARTITIONS in user_input:
-                extra = sorted({int(n) for n in user_input[CONF_EXTRA_PARTITIONS]})
             if target is None:
                 errors[CONF_PARTITION] = "invalid_partition"
             elif (
@@ -430,6 +442,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     options=extras, multiple=True, mode=SelectSelectorMode.DROPDOWN
                 )
             )
+        # A validation retry presents a new set of labels to the user.
+        self._displayed_labels = labels
         return self.async_show_form(
             step_id="init",
             description_placeholders={"current": str(current) if current else "—"},

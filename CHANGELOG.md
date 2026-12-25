@@ -12,7 +12,8 @@
   without rounding and warn before redirecting existing zone automations.
   Keep your entry, entity IDs and polling settings on upgrade, including
   existing intervals over 24 hours. Stale Configure forms cannot overwrite
-  a newer read-only setting or primary partition.
+  a newer read-only setting or primary partition. Reopen Configure if
+  a selected partition is renamed or removed while editing.
 - Optionally monitor extra partitions with read-only zone sensors. Each
   adds a separate session per refresh. The primary is still the only
   target for bypass switches. No extra partitions are selected by default.

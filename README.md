@@ -99,9 +99,10 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   timer. The default is 300 seconds; 0 requests fresh data on every
   snapshot, including each additional partition. Maximum: 86400 seconds.
 
-If someone saves different options while your form is open, ArmME rejects
-the older form without applying any changes. Reopen **Configure** to review
-the current settings.
+If someone saves different options or a selected partition is renamed or
+removed while your form is open, ArmME closes the form without saving.
+Reopen **Configure** and check the partition names and numbers. A rename
+of an unselected partition does not interrupt your edits.
 
 ## Device preview
 

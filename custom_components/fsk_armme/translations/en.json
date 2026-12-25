@@ -88,7 +88,7 @@
       }
     },
     "abort": {
-      "options_changed": "ArmME settings changed while this form was open. Nothing was saved. Reopen Configure and check the primary partition and read-only mode before saving."
+      "options_changed": "ArmME settings or selected partitions changed while this form was open. Nothing was saved. Reopen Configure and check the partition names, numbers and read-only mode before saving."
     },
     "error": {
       "interval_too_short": "For a new polling interval, enter a whole number of seconds from 15 to 86400.",
