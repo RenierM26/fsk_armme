@@ -30,6 +30,7 @@ from homeassistant.helpers.selector import (
 
 from .api import (
     PanelIdentityError,
+    async_bind_serial,
     async_get_panel_metadata,
     configured_partition,
     create_client,
@@ -48,6 +49,7 @@ from .const import (
     CONF_OPEN_REJECTED,
     CONF_PANEL_CODE,
     CONF_PARTITION,
+    CONF_PENDING_ASSIGNMENT,
     CONF_READ_ONLY,
     CONF_SESSION_ENDED,
     CONF_SESSION_UNCONFIRMED,
@@ -100,17 +102,28 @@ class _Targets:
 
 
 async def _async_targets(
-    client: AsyncArmMEClient, device_id: int, *, initial: bool = False
+    client: AsyncArmMEClient, device_id: int, *, initial_partition: int | None = None
 ) -> _Targets:
     """Read the current account scope and limits without sending a panel code."""
     device = await client.get_device_by_id(device_id)
     if device is None or not eligible(device):
         raise PanelIdentityError("Panel no longer available")
+    # A properties outage must never mask a known denial or capacity change.
+    if initial_partition is not None and not device.has_partition_access(
+        initial_partition
+    ):
+        raise PanelIdentityError("Partition not assigned")
     capability = await client.get_device_capability(device_id)
+    if (
+        initial_partition is not None
+        and capability.partitions
+        and initial_partition > capability.partitions
+    ):
+        raise PanelIdentityError("Partition no longer available")
     if capability.device_type_id != device.device_type_id:
         raise ArmMERequestError("Unexpected device type")
     device, names = await async_get_panel_metadata(
-        client, device, verify=True, numeric_fallback=initial
+        client, device, verify=True, numeric_fallback=initial_partition is not None
     )
     return _Targets(device, capability.partitions, names)
 
@@ -249,7 +262,9 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> str | None:
         """Confirm the selected partition without adopting a replacement panel."""
         try:
-            fresh = await _async_targets(self._client, device.device_id, initial=True)
+            fresh = await _async_targets(
+                self._client, device.device_id, initial_partition=target
+            )
         except ArmMEAuthError:
             return "invalid_auth"
         except PanelIdentityError:
@@ -257,11 +272,11 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         except ArmMERequestError:
             # Keep Core's existing retry path for a setup that began with
             # unavailable metadata. Never degrade a previously verified choice.
-            return None if self._metadata_pending else "cannot_verify_partition"
-        if (
-            fresh.device.device_type_id != device.device_type_id
-            or (self._limit and not fresh.limit)
-            or not fresh.permits(target)
+            if self._metadata_pending and device.has_partition_access(target):
+                return None
+            return "cannot_verify_partition"
+        if fresh.device.device_type_id != device.device_type_id or (
+            self._limit and not fresh.limit
         ):
             return "cannot_verify_partition"
         choices = fresh.choices
@@ -319,17 +334,21 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                     for entry in self._async_current_entries()
                 ):
                     return self.async_abort(reason="already_configured")
+                data = {
+                    CONF_USERNAME: self._username,
+                    CONF_PASSWORD: self._password,
+                    CONF_PANEL_CODE: user_input[CONF_PANEL_CODE],
+                    CONF_DEVICE_ID: device.device_id,
+                    CONF_DEVICE_SERIAL: self._devices[selected].serial_no,
+                    CONF_DEVICE_NAME: device.name,
+                    CONF_PARTITION: partition,
+                }
+                if self._metadata_pending:
+                    # Core may retry after a restart or a change in assignment.
+                    data[CONF_PENDING_ASSIGNMENT] = True
                 return self.async_create_entry(
                     title=title,
-                    data={
-                        CONF_USERNAME: self._username,
-                        CONF_PASSWORD: self._password,
-                        CONF_PANEL_CODE: user_input[CONF_PANEL_CODE],
-                        CONF_DEVICE_ID: device.device_id,
-                        CONF_DEVICE_SERIAL: self._devices[selected].serial_no,
-                        CONF_DEVICE_NAME: device.name,
-                        CONF_PARTITION: partition,
-                    },
+                    data=data,
                     options={
                         CONF_PARTITION: partition,
                         CONF_UPDATE_INTERVAL: _DEFAULT_SECONDS,
@@ -422,16 +441,28 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def _async_matches_identity(self, entry: ArmmeConfigEntry) -> bool:
-        """Check the same serial source on a credential change as on discovery."""
-        device = self._devices.get(str(entry.data[CONF_DEVICE_ID]))
+    async def _async_validate_credentials(
+        self, entry: ArmmeConfigEntry, password: str
+    ) -> str | None:
+        """Distinguish missing panels from credential or service failures."""
+        if error := await self._discover(entry.data[CONF_USERNAME], password):
+            return error
+        key = str(entry.data[CONF_DEVICE_ID])
+        device = self._devices.get(key)
         if device is None:
-            return False
+            return "device_missing"
         try:
             device, _ = await async_get_panel_metadata(self._client, device)
-        except ArmMEAuthError, ArmMERequestError:
-            return False
-        return matches_entry(device, entry.data)
+        except PanelIdentityError:
+            return "device_missing"
+        except ArmMEAuthError:
+            return "invalid_auth"
+        except ArmMERequestError:
+            return "cannot_connect"
+        if not matches_entry(device, entry):
+            return "device_missing"
+        self._devices[key] = device
+        return None
 
     async def _credentials(
         self, entry: ArmmeConfigEntry, step: str, user_input: dict[str, Any] | None
@@ -451,12 +482,15 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors[CONF_SESSION_ENDED] = "confirmation_required"
             elif not valid_panel_code(code):
                 errors[CONF_PANEL_CODE] = "invalid_code"
-            elif error := await self._discover(entry.data[CONF_USERNAME], password):
+            elif error := await self._async_validate_credentials(entry, password):
                 errors["base"] = error
-            elif not await self._async_matches_identity(entry):
-                errors["base"] = "device_missing"
             else:
-                updates = {CONF_PASSWORD: password, CONF_PANEL_CODE: code}
+                device = self._devices[str(entry.data[CONF_DEVICE_ID])]
+                updates = {
+                    CONF_PASSWORD: password,
+                    CONF_PANEL_CODE: code,
+                    CONF_DEVICE_SERIAL: device.serial_no,
+                }
                 if step == "reconfigure":
                     return self._reconfigure(entry, updates)
                 # Reauthentication alone never confirms an uncertain session.
@@ -495,7 +529,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             targets = await _async_targets(client, int(data[CONF_DEVICE_ID]))
         except ArmMEAuthError, ArmMERequestError:
             return None
-        return targets if matches_entry(targets.device, data) else None
+        return targets if matches_entry(targets.device, self.config_entry) else None
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -595,15 +629,17 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     or not all(fresh.permits(n) for n in selected_ids | {target})
                 ):
                     errors["base"] = "cannot_verify_partition"
-                elif self._selection_changed(selected_ids, fresh.choices):
-                    errors["base"] = "partition_names_changed"
-                    choices = fresh.choices
-                    accessible = {
-                        int(o["value"])
-                        for o in choices
-                        if fresh.permits(int(o["value"]))
-                    }
-                    self._refreshed = (names, fresh)
+                else:
+                    async_bind_serial(self.hass, entry, fresh.device)
+                    if self._selection_changed(selected_ids, fresh.choices):
+                        errors["base"] = "partition_names_changed"
+                        choices = fresh.choices
+                        accessible = {
+                            int(o["value"])
+                            for o in choices
+                            if fresh.permits(int(o["value"]))
+                        }
+                        self._refreshed = (names, fresh)
                 if coordinator and (
                     fresh is None
                     or fresh.names.partition_names != coordinator.names.partition_names

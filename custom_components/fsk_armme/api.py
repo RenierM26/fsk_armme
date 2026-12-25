@@ -1,15 +1,14 @@
 """ArmME client construction and validation shared by setup and discovery."""
 
-from collections.abc import Mapping
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from aiohttp import ClientSession
 from pyfskelec import ArmMERequestError, DeviceSummary
 from pyfskelec.async_client import AsyncArmMEClient
 from pyfskelec.models import DeviceConfigNames
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
@@ -108,26 +107,43 @@ def eligible(device: DeviceSummary) -> bool:
     )
 
 
-def matches_entry(device: DeviceSummary, data: Mapping[str, Any]) -> bool:
+def matches_entry(device: DeviceSummary, entry: ArmmeConfigEntry) -> bool:
     """Never send the saved code to a different panel after rediscovery."""
+    serial = entry.data.get(CONF_DEVICE_SERIAL)
     return (
         eligible(device)
-        and device.device_id == int(data[CONF_DEVICE_ID])
+        and device.device_id == int(entry.data[CONF_DEVICE_ID])
         and (
-            not data.get(CONF_DEVICE_SERIAL)
-            or device.serial_no == data[CONF_DEVICE_SERIAL]
+            not serial
+            or device.serial_no == serial
+            # Older SDKs stringified JSON null in both enrollment fields.
+            # Only migrate this pair when the panel still reports no serial.
+            or (serial == entry.unique_id == "None" and not device.serial_no)
         )
     )
 
 
+@callback
+def async_bind_serial(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, device: DeviceSummary
+) -> None:
+    """Remember a verified late serial or normalize legacy null, never rename IDs."""
+    if device.serial_no != entry.data.get(CONF_DEVICE_SERIAL, "") and matches_entry(
+        device, entry
+    ):
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_DEVICE_SERIAL: device.serial_no}
+        )
+
+
 async def async_get_bound_panel(
-    client: AsyncArmMEClient, data: Mapping[str, Any], *, verify: bool = False
+    client: AsyncArmMEClient, entry: ArmmeConfigEntry, *, verify: bool = False
 ) -> tuple[DeviceSummary, DeviceConfigNames]:
     """Resolve the stored identity before using a saved PIN or accepting labels."""
-    device = await client.get_device_by_id(int(data[CONF_DEVICE_ID]))
+    device = await client.get_device_by_id(int(entry.data[CONF_DEVICE_ID]))
     if device is None or not eligible(device):
         raise PanelIdentityError("Missing device")
     device, names = await async_get_panel_metadata(client, device, verify=verify)
-    if not matches_entry(device, data):
+    if not matches_entry(device, entry):
         raise PanelIdentityError("Changed device")
     return device, names

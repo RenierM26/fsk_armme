@@ -191,7 +191,7 @@
       "message": "Enter the numeric panel code using digits 0–9."
     },
     "invalid_partition": {
-      "message": "The configured partition does not exist. Check the integration options."
+      "message": "The configured partition doesn't exist or isn't assigned to this account. Check the partition number and sharing permissions in ArmME."
     },
     "device_missing": {
       "message": "The configured panel is missing, disabled or no longer matches this account."

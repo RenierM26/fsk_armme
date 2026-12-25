@@ -167,6 +167,10 @@ Short-lived changes between polls may not be observed.
   it does not send the panel code or command for that action. If labels
   changed, controls remain unavailable until metadata refreshes, even if you
   cancel Configure. Entity IDs stay the same.
+- Losing access to one partition doesn't block a command on another
+  assigned partition. The next command still verifies its own target.
+  When ArmME reports that an additional monitored partition is no longer
+  assigned, its zone sensors become unavailable and polling skips it.
 - Once a panel reports a serial number, the entry remembers it. A different
   serial at the same device ID or conflicting serials stop access. Confirm
   any hardware replacement before configuring a new panel.
