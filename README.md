@@ -90,10 +90,13 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   primary to see more zones. Selecting the primary again has no effect.
   This does not change the per-partition alarm controls. If a partition
   becomes primary, its extra sensors stop updating; use the primary ones.
-  With extra monitoring enabled, ArmME rechecks access on the first poll
-  at or after 15 minutes, even in read-only mode. Between checks it uses
-  the last verified assignments. If the check fails, that poll skips all
-  panel sessions, including the primary, rather than using stale access.
+  ArmME rechecks saved extra partitions on the first poll at or after
+  15 minutes, even in read-only mode. If the panel reports fewer partitions
+  or omits the count, affected sensors stay unavailable until a check
+  confirms capacity and access and fresh readings arrive. Between checks
+  ArmME uses the last verified assignments. If the lookup fails, that poll
+  skips all panel sessions, including the primary, rather than using stale
+  access.
 - **Read-only mode** blocks new arm, disarm and bypass commands for the
   entire entry. It also applies to automations and the stay-profile action.
   It does not cancel a command already in progress. Monitoring still opens

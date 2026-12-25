@@ -248,7 +248,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             for n in targets
         ):
             interval = _ACCESS_RECHECK_INTERVAL
-        elif self.extra_partitions:
+        elif self._entry_options.get(CONF_EXTRA_PARTITIONS):
             interval = _EXTRA_ACCESS_INTERVAL
         else:
             return

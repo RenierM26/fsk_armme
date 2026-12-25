@@ -18,10 +18,10 @@
   successful panel read, even if initial validation succeeded. A denied
   partition no longer blocks commands on other authorized partitions.
   Drop revoked additional partitions' readings and skip their zone requests.
-  Recheck access on the first poll after 15 minutes when monitoring
-  additional partitions, including in read-only mode. Known denials use
-  the faster five-minute check so controls and monitoring can recover
-  without a reload or a command on another partition.
+  Recheck saved additional partitions on the first poll at or after
+  15 minutes, even in read-only mode. Monitoring resumes without a reload
+  when the panel reports a restored partition count and confirms access.
+  Known access denials keep the faster five-minute check.
 - Distinguish authentication and connection errors from a missing panel
   during reconfiguration and reauthentication.
 - User calls to `fsk_armme.arm_stay_profile` now require administrator access.
