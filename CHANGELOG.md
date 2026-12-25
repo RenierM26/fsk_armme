@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- Use pyfskelec 0.3.4 for connection handling, control eligibility, panel
-  code format and label identity checks. Home Assistant retains session
+- Use pyfskelec 0.3.5 for connection handling, control eligibility, panel
+  code format and label identity checks. Connection failures during token
+  renewal or capability lookup before Open now report a connection error
+  rather than an unconfirmed command. Home Assistant retains session
   ownership, polling policy, read-only mode and Repairs.
 
 - Choose a named primary partition when supported. Reject invalid numbers

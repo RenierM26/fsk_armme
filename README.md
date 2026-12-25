@@ -52,8 +52,9 @@ Choose **one** installation method:
 
 Home Assistant installs the SDK with async support. The 0.2.0 release uses
 [pyfskelec 0.3.3](https://pypi.org/project/pyfskelec/0.3.3/); the unreleased
-integration requires pyfskelec 0.3.4. If you used a PR preview, update the entire component and
-restart Home Assistant. No manual SDK reinstall is needed.
+integration requires [pyfskelec 0.3.5](https://pypi.org/project/pyfskelec/0.3.5/).
+If you used a PR preview, update the entire component and restart Home
+Assistant. No manual SDK reinstall is needed.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**

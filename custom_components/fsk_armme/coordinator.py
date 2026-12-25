@@ -236,8 +236,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     except PanelSessionError, PanelOpenRejectedError, PanelOpenNotSentError:
                         raise
                     except ArmMERequestError:
-                        # 0.3.4 also uses this error for failed token renewal
-                        # before Open. Rediscover before the next session.
+                        # A non-transport failure (e.g. HTTP 503 during
+                        # token renewal) still needs a fresh discovery.
                         self._needs_rediscovery = True
                     else:
                         if observed.partition_available:
@@ -287,8 +287,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     translation_domain=DOMAIN, translation_key=key
                 ) from None
             except ArmMERequestError:
-                # The published SDK may not distinguish preparation from a
-                # failed read with confirmed cleanup. Neither warrants a replay.
+                # An HTTP or parsing error can occur before or after Open.
+                # Rediscover before the next poll without replaying the read.
                 self._needs_rediscovery = True
                 raise UpdateFailed(
                     translation_domain=DOMAIN, translation_key="cannot_connect"

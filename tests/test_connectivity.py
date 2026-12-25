@@ -116,6 +116,42 @@ async def test_offline_command_is_not_queued(hass, entry, panel, monkeypatch, ac
     assert panel.calls["Open"] == panel.calls["Close"] == 2
 
 
+@pytest.mark.parametrize("stage", ["renewal", "capability", "capability_renewal"])
+async def test_offline_preparation_is_not_an_unconfirmed_write(
+    hass, entry, panel, monkeypatch, stage
+):
+    """The SDK can confirm Open was never sent, even on a refresh after a 401."""
+    coordinator = entry.runtime_data
+    panel.calls.clear()
+    if stage == "renewal":
+        expired = async_client.monotonic() + 3601
+        monkeypatch.setattr(async_client, "monotonic", lambda: expired)
+    elif stage == "capability_renewal":
+        panel.fail["GetDeviceCapability"] = 401, {}
+    endpoint = "GetDeviceCapability" if stage == "capability" else "Token"
+    original = aiohttp.BaseConnector.connect
+
+    async def offline(self, req, *args, **kwargs):
+        if endpoint in req.url.path.split("/"):
+            raise aiohttp.ServerDisconnectedError()
+        return await original(self, req, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(aiohttp.BaseConnector, "connect", offline)
+        with pytest.raises(HomeAssistantError) as failure:
+            await coordinator.async_set_mode(2, "away", None)
+    assert failure.value.translation_key == "cannot_connect"
+    assert panel.calls["Open"] == panel.calls["AwayArm"] == 0
+    assert CONF_SESSION_UNCONFIRMED not in entry.data
+    assert hass.states.get(GARAGE).state == "unavailable"
+    panel.fail.clear()
+    await coordinator.async_refresh()
+    assert panel.calls["list"] == 1
+    assert panel.calls["Open"] == panel.calls["Close"] == 1
+    assert panel.calls["AwayArm"] == 0
+    assert hass.states.get(GARAGE).state == "disarmed"
+
+
 async def test_close_connects_once_link_returns(hass, entry, panel, monkeypatch):
     """A brief outage before sending Close must not strand a confirmed session."""
     connections = fail_connections(monkeypatch, "Close", 1)
