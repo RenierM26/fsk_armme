@@ -2,28 +2,25 @@
 
 ## Unreleased
 
+## [0.3.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.3.0) — 2026-12-25
+
+### Upgrading from 0.2.0
+
+- The minimum remains **Home Assistant Core 2026.12.3**. Update in
+  Marketplace or replace the entire `custom_components/fsk_armme` folder
+  and restart Home Assistant. Keep the existing entry. No manual SDK
+  installation or entity migration is needed.
+- Review automations before changing the primary partition: existing
+  zone sensors and bypass switches follow it. To see more zones without
+  moving controls, add monitored partitions instead.
+
+### Connection handling and recovery
+
 - Use pyfskelec 0.3.5 for connection handling, control eligibility, panel
   code format and label identity checks. Connection failures during token
   renewal or capability lookup before Open now report a connection error
   rather than an unconfirmed command. Home Assistant retains session
   ownership, polling policy, read-only mode and Repairs.
-
-- Choose a named primary partition when supported. Reject invalid numbers
-  without rounding and warn before redirecting existing zone automations.
-  Keep your entry, entity IDs and polling settings on upgrade, including
-  existing intervals over 24 hours. Stale Configure forms cannot overwrite
-  a newer read-only setting or primary partition. Check current names
-  before changing the primary or adding a monitored partition, even
-  between polls. Other settings can still be saved offline.
-- Optionally monitor extra partitions with read-only zone sensors. Each
-  adds a separate session per refresh. The primary is still the only
-  target for bypass switches. No extra partitions are selected by default.
-- Block commands across the entry with read-only mode. Use the new
-  `fsk_armme.arm_stay_profile` action for supported numbered profiles;
-  normal Arm home still uses profile 1.
-- Add optional zone, alarm cause and communicator diagnostics (disabled
-  by default), reported bypass state for non-controllable zones and a
-  configurable communicator cache (default five minutes).
 - Resume polling automatically when a connection failure prevents Open
   from being sent. Recheck the panel identity and permissions on reconnect,
   including after token renewal or command preparation fails. Refresh
@@ -34,6 +31,28 @@
 - Surface rejected panel access and unconfirmed sessions in Repairs.
   Dismissing a Repair applies only to that incident. Existing safety
   blocks and manual recovery requirements still apply.
+
+### Monitoring and controls
+
+- Choose a named primary partition when supported. Reject invalid numbers
+  without rounding and warn before redirecting existing zone automations.
+  Keep existing polling settings, including intervals over 24 hours.
+  Stale Configure forms cannot overwrite a newer read-only setting or
+  primary partition. Check current names before changing the primary or
+  adding a monitored partition, even between polls. Other settings can
+  still be saved offline.
+- Optionally monitor extra partitions with read-only zone sensors. Each
+  adds a separate session per refresh. The primary is still the only
+  target for bypass switches. No extra partitions are selected by default.
+- Block commands across the entry with read-only mode. Use the new
+  `fsk_armme.arm_stay_profile` action for supported numbered profiles;
+  normal Arm home still uses profile 1.
+- Add optional zone, alarm cause and communicator diagnostics (disabled
+  by default), reported bypass state for non-controllable zones and a
+  configurable communicator cache (default five minutes).
+
+### Maintenance
+
 - Adopt Core's exception-based entry setup/unload and run CI for the
   minimum supported and latest stable Home Assistant versions.
 

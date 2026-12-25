@@ -10,30 +10,34 @@ integration connects to the ArmME cloud over HTTPS using
 
 [![Open FSK ArmME in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=RenierM26&repository=fsk_armme&category=integration)
 
-**[Release 0.2.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.2.0)**
+**[Release 0.3.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.3.0)**
 requires **Home Assistant Core 2026.12.3 or later** and an enabled ArmME
 panel with HTTPS support. MQTT-only panels are not supported.
+
+**Upgrading from 0.2.0?** Keep your entry and [update the integration](#installation-and-upgrades).
+A previously blocked session still needs [manual confirmation](#session-recovery).
 
 Upgrading from **Armme(Beta)**? Read the
 [breaking changes](#breaking-changes-for-existing-installations) first.
 If you are staying on **0.1.0.0**, use the
-[previous configuration guide](https://github.com/RenierM26/fsk_armme/blob/0.1.0.0/README.md#configuration).
+[0.1.0.0 configuration guide](https://github.com/RenierM26/fsk_armme/blob/0.1.0.0/README.md#configuration).
 
 [Installation](#installation-and-upgrades) · [Screenshots](#device-preview) ·
-[Monitoring](#monitoring-options-unreleased) · [Entities](#what-the-entities-show) · [Session recovery](#session-recovery) ·
+[Monitoring](#monitoring-options) · [Entities](#what-the-entities-show) · [Session recovery](#session-recovery) ·
 [Troubleshooting](#troubleshooting)
 
 ## Breaking changes for existing installations
 
-The minimum Core version increases from **2025.10.0 to 2026.12.3**. Upgrade
-Core first or keep the previous ArmME release. The integration will not load
-on unsupported versions, so automations that depend on its entities may stop
-working.
+Since ArmME 0.2.0, the minimum Core version is **2026.12.3**. If you use
+**0.1.0.0**, upgrade Core first or stay on 0.1.0.0. The integration will
+not load on unsupported versions, so automations that depend on its entities
+may stop working.
 
-Check automations before upgrading. Match `disarmed` explicitly instead of
-assuming “not armed away” means safe. Other armed modes, `arming`, `unknown`
-and `unavailable` are distinct. A missing power reading is **not** a cleared
-AC fault. Do not automatically retry an unconfirmed action.
+Before upgrading from 0.1.0.0, check your automations. Match `disarmed`
+explicitly instead of assuming “not armed away” means safe. Other armed
+modes, `arming`, `unknown` and `unavailable` are distinct. A missing power
+reading is **not** a cleared AC fault. Do not automatically retry an
+unconfirmed action.
 
 ## Installation and upgrades
 
@@ -50,11 +54,9 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs the SDK with async support. The 0.2.0 release uses
-[pyfskelec 0.3.3](https://pypi.org/project/pyfskelec/0.3.3/); the unreleased
-integration requires [pyfskelec 0.3.5](https://pypi.org/project/pyfskelec/0.3.5/).
-If you used a PR preview, update the entire component and restart Home
-Assistant. No manual SDK reinstall is needed.
+Home Assistant installs [pyfskelec 0.3.5](https://pypi.org/project/pyfskelec/0.3.5/)
+with async support automatically. If you used a PR preview, replace the
+entire component and restart Home Assistant. No manual SDK update is needed.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
@@ -69,13 +71,12 @@ Do not remove and re-add the panel. Under **Configure**, changing the selected
 partition changes which zones the existing zone entities and bypass switches
 refer to. Review any automations using them before changing partitions.
 
-## Monitoring options (unreleased)
+## Monitoring options
 
-These additions are in the development version, not the 0.2.0 download.
-Keep the existing entry. No new panel session is opened just to list
-partitions during setup. When available, the list shows the panel's names
-and numbers. If the count is unknown, enter a positive whole number.
-Setup checks the panel's reported limit again before opening a session.
+ArmME lists partitions during setup without opening a panel session.
+The list shows the panel's names and numbers when available. If the count
+is unknown, enter a positive whole number. Setup checks the panel's
+reported limit again before opening a session.
 
 Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**:
 
@@ -141,7 +142,7 @@ To label an activity sensor as a door, window or motion detector, open
 the entity's settings and change **Show as**. This changes the presentation,
 not which zone the sensor reads.
 
-**Optional diagnostics (unreleased):** Enable individual disabled entities
+**Optional diagnostics:** Enable individual disabled entities
 on the device page. ArmME adds these only when reported: zone armed,
 alarmed, supervision fault, automatic and manual bypass; partition burglar,
 medical, panic, silent and other alarm flags; and communicator inputs and
@@ -169,7 +170,7 @@ Short-lived changes between polls may not be observed.
   **unconfirmed**, check the panel or the ArmME app before trying again.
   An exit delay can outlast the confirmation window.
 
-### Numbered stay profiles (unreleased)
+### Numbered stay profiles
 
 Use **FSK ArmME (MiFalcon): Arm a stay profile** for a partition that
 supports multiple stay profiles. Replace the example entity with the
@@ -190,12 +191,12 @@ uses profile 1.
 
 ## Session recovery
 
-**Repairs (unreleased):** Home Assistant reports a refused Open with the
+**Repairs:** Home Assistant reports a refused Open with the
 saved code or an uncertain session under **Settings → System → Repairs**.
 Dismissing the notice does not unlock the panel. Follow the matching
 recovery steps below. The issue clears after a successful first refresh.
 
-**The internet connection dropped (unreleased).** If the connection fails
+**The internet connection dropped.** If the connection fails
 while renewing a token, checking command capabilities or connecting for
 Open, entities become unavailable. The next scheduled poll signs in again
 and checks the panel identity and partition access before reading status.
