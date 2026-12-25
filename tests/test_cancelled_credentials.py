@@ -9,16 +9,20 @@ from custom_components.fsk_armme.const import (
     CONF_SESSION_UNCONFIRMED,
     DOMAIN,
 )
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntryState
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .conftest import PANEL, USER
+from .conftest import PANEL, USER, Panel, require_state
 
 GARAGE = "alarm_control_panel.test_panel_garage"
 
 
 @pytest.mark.parametrize("pin", ["0033", PANEL["panel_code"]], ids=["one_off", "same"])
-async def test_cancelled_pin_override(hass, entry, panel, pin):
+async def test_cancelled_pin_override(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, pin: str
+) -> None:
     """Only an explicit copy of the configured PIN should block future polling."""
     coordinator = entry.runtime_data
     panel.pause = "Open"
@@ -32,19 +36,19 @@ async def test_cancelled_pin_override(hass, entry, panel, pin):
         with pytest.raises(asyncio.CancelledError):
             await task
     assert CONF_SESSION_UNCONFIRMED not in entry.data
-    assert hass.states.get(GARAGE).state == "unavailable"
+    assert require_state(hass, GARAGE).state == "unavailable"
     panel.fail.clear()
     await coordinator.async_refresh()
     if pin == PANEL["panel_code"]:
         assert entry.data[CONF_OPEN_REJECTED]
-        assert hass.states.get(GARAGE).state == "unavailable"
+        assert require_state(hass, GARAGE).state == "unavailable"
         with pytest.raises(HomeAssistantError):
             await coordinator.async_set_bypass(1, True)
         assert not await hass.config_entries.async_reload(entry.entry_id)
         assert panel.calls["Open"] == 2
     else:
         assert CONF_OPEN_REJECTED not in entry.data
-        assert hass.states.get(GARAGE).state == "disarmed"
+        assert require_state(hass, GARAGE).state == "disarmed"
         assert panel.calls["Open"] == 3
     assert panel.calls["AwayArm"] == panel.calls["ZoneBypass"] == 0
 
@@ -52,8 +56,12 @@ async def test_cancelled_pin_override(hass, entry, panel, pin):
 @pytest.mark.parametrize("stage", ["refused", "Open", "Close"])
 @pytest.mark.parametrize("command", [False, True], ids=["poll", "command"])
 async def test_reconfigure_during_cancelled_transaction(
-    hass, entry, panel, stage, command
-):
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    stage: str,
+    command: bool,
+) -> None:
     """A replacement PIN supersedes a refusal, never an uncertain device session."""
     flow = hass.config_entries.flow
     form = await flow.async_init(

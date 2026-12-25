@@ -10,7 +10,7 @@ line-length = 88
 [tool.ruff.lint]
 select = [
     "E4", "E7", "E9", "F", "I", "B", "UP", "ASYNC", "SIM", "RUF",
-    "D102", "D107", "TRY300",
+    "D102", "D103", "D107", "PLC0207", "PLC0415", "PT012", "RSE102", "TRY300",
 ]
 
 # Match Home Assistant Core's import sections in this standalone checkout.
@@ -23,9 +23,11 @@ split-on-trailing-comma = false
 
 [tool.mypy]
 python_version = "3.14"
-check_untyped_defs = true
+files = ["custom_components/fsk_armme", "tests"]
+strict = true
+disallow_any_unimported = true
+warn_unreachable = true
 explicit_package_bases = true
-warn_unused_ignores = true
 
 # The SDK ships annotated sources but no py.typed marker.
 [[tool.mypy.overrides]]

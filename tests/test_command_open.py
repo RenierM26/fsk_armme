@@ -7,26 +7,31 @@ from custom_components.fsk_armme.const import (
     CONF_SESSION_UNCONFIRMED,
     DOMAIN,
 )
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntryState
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
-from .conftest import PANEL, USER
+from .conftest import PANEL, USER, Panel, require_state
 
 GARAGE = "alarm_control_panel.test_panel_garage"
 BYPASS = "switch.test_panel_front_door_bypass"
 
 
 @pytest.mark.parametrize("action", ["arm", "same_pin", "bypass"])
-async def test_open_rejected_during_control(hass, entry, panel, action):
+async def test_open_rejected_during_control(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, action: str
+) -> None:
     """No poll, second command or replacement client may repeat a rejected code."""
     coordinator = entry.runtime_data
     panel.fail["Open"] = (200, {"Succeeded": False, "Message": "private-response"})
+    if action == "bypass":
+        operation = coordinator.async_set_bypass(1, True)
+    else:
+        code = PANEL["panel_code"] if action == "same_pin" else None
+        operation = coordinator.async_set_mode(2, "away", code)
     with pytest.raises(HomeAssistantError) as exc:
-        if action == "bypass":
-            await coordinator.async_set_bypass(1, True)
-        else:
-            code = PANEL["panel_code"] if action == "same_pin" else None
-            await coordinator.async_set_mode(2, "away", code)
+        await operation
     assert "private-response" not in str(exc.value)
     assert PANEL["panel_code"] not in str(exc.value)
     panel.fail.clear()
@@ -38,7 +43,9 @@ async def test_open_rejected_during_control(hass, entry, panel, action):
     assert exc.value.translation_key == "open_rejected"
     assert not coordinator.last_update_success
     assert (
-        hass.states.get(GARAGE).state == hass.states.get(BYPASS).state == "unavailable"
+        require_state(hass, GARAGE).state
+        == require_state(hass, BYPASS).state
+        == "unavailable"
     )
     assert CONF_SESSION_UNCONFIRMED not in entry.data
     assert entry.data[CONF_OPEN_REJECTED]
@@ -64,7 +71,10 @@ async def test_open_rejected_during_control(hass, entry, panel, action):
     assert panel.calls["AwayArm"] == panel.calls["ZoneBypass"] == 0
 
 
-async def test_rejected_one_off_pin_does_not_disable_saved_code(hass, entry, panel):
+async def test_rejected_one_off_pin_does_not_disable_saved_code(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Keep the saved code usable after a different override was rejected."""
     panel.fail["Open"] = (200, {"Succeeded": False})
     with pytest.raises(ServiceValidationError):
         await entry.runtime_data.async_set_mode(2, "away", "0077")
@@ -72,7 +82,7 @@ async def test_rejected_one_off_pin_does_not_disable_saved_code(hass, entry, pan
     assert CONF_SESSION_UNCONFIRMED not in entry.data
     panel.fail.clear()
     await entry.runtime_data.async_refresh()
-    assert hass.states.get(GARAGE).state == "disarmed"
+    assert require_state(hass, GARAGE).state == "disarmed"
     assert [d["PanelCode"] for name, d in panel.posts if name == "Open"] == [
         PANEL["panel_code"],
         "0077",
@@ -82,13 +92,17 @@ async def test_rejected_one_off_pin_does_not_disable_saved_code(hass, entry, pan
 
 
 @pytest.mark.parametrize("endpoint", ["AwayArm", "ZoneBypass"])
-async def test_operation_rejected_after_accepted_open(hass, entry, panel, endpoint):
+async def test_operation_rejected_after_accepted_open(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, endpoint: str
+) -> None:
+    """Distinguish a rejected command from a rejected session code."""
     panel.fail[endpoint] = (200, {"Succeeded": False})
+    if endpoint == "AwayArm":
+        operation = entry.runtime_data.async_set_mode(2, "away", None)
+    else:
+        operation = entry.runtime_data.async_set_bypass(1, True)
     with pytest.raises(ServiceValidationError) as exc:
-        if endpoint == "AwayArm":
-            await entry.runtime_data.async_set_mode(2, "away", None)
-        else:
-            await entry.runtime_data.async_set_bypass(1, True)
+        await operation
     assert exc.value.translation_key == "rejected"
     assert CONF_OPEN_REJECTED not in entry.data
     assert CONF_SESSION_UNCONFIRMED not in entry.data

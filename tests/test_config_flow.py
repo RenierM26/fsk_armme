@@ -1,24 +1,29 @@
 """Exercise HA's actual user, options, reauth and reconfigure flow managers."""
 
 from datetime import timedelta
+from time import monotonic
 
 from pyfskelec import async_client
 import pytest
 
 from custom_components.fsk_armme.const import DOMAIN
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
     SOURCE_USER,
     ConfigEntryState,
+    ConfigFlowResult,
 )
+from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 
-from .conftest import DEVICE, PANEL, USER
+from .conftest import DEVICE, PANEL, USER, Panel
 
 
-async def user_flow(hass):
+async def user_flow(hass: HomeAssistant) -> ConfigFlowResult:
+    """Start interactive discovery with the simulator account."""
     return await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}, data=USER
     )
@@ -27,7 +32,10 @@ async def user_flow(hass):
 @pytest.mark.parametrize(
     ("status", "error"), [(401, "invalid_auth"), (502, "cannot_connect")]
 )
-async def test_discovery_error(hass, panel, status, error):
+async def test_discovery_error(
+    hass: HomeAssistant, panel: Panel, status: int, error: str
+) -> None:
+    """Report discovery failures without opening a session or echoing secrets."""
     panel.fail["Token"] = (status, {"Message": "private"})
     result = await user_flow(hass)
     assert result["errors"] == {"base": error}
@@ -38,26 +46,37 @@ async def test_discovery_error(hass, panel, status, error):
 @pytest.mark.parametrize(
     "changed", [{"Enabled": False}, {"IsRest": False}, {"DeviceTypeId": 0}]
 )
-async def test_no_eligible_devices(hass, panel, changed):
+async def test_no_eligible_devices(
+    hass: HomeAssistant, panel: Panel, changed: dict[str, int]
+) -> None:
+    """Refuse setup when none of the returned devices can be used."""
     panel.devices = [dict(DEVICE, **changed)]
     result = await user_flow(hass)
     assert result["errors"] == {"base": "no_devices"}
     assert panel.calls["Open"] == 0
 
 
-async def test_invalid_pin_and_duplicate(hass, entry, panel):
+async def test_invalid_pin_and_duplicate(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Reject invalid codes and duplicate entries before opening a session."""
     result = await user_flow(hass)
     for code in ("01-2", "\uff11\uff12\uff13\uff14"):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], dict(PANEL, panel_code=code)
         )
         assert result["errors"] == {"panel_code": "invalid_code"}
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], PANEL)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], dict(PANEL)
+    )
     assert result["reason"] == "already_configured"
     assert panel.calls["Open"] == 1
 
 
-async def test_options_reload_once(hass, entry, panel):
+async def test_options_reload_once(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Apply a partition change once without renaming registered entities."""
     registry = er.async_get(hass)
     before = {
         e.unique_id: e.entity_id
@@ -96,8 +115,14 @@ async def test_options_reload_once(hass, entry, panel):
     ],
 )
 async def test_credentials_require_same_device(
-    hass, entry, panel, source, step, reason
-):
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    source: str,
+    step: str,
+    reason: str,
+) -> None:
+    """Accept replacement credentials only for the configured device."""
     flow = hass.config_entries.flow
     result = await flow.async_init(
         DOMAIN,
@@ -133,10 +158,15 @@ async def test_credentials_require_same_device(
     assert any("/ZoneStatus/7/42/0089/2/" in p for p in panel.paths)
 
 
-async def test_discovery_changes_before_setup(hass, panel):
+async def test_discovery_changes_before_setup(
+    hass: HomeAssistant, panel: Panel
+) -> None:
+    """Stop setup if the selected device changes after discovery."""
     result = await user_flow(hass)
     panel.devices[0]["SerialNo"] = "OTHER"
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], PANEL)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], dict(PANEL)
+    )
     await hass.async_block_till_done()
     assert result["result"].state is ConfigEntryState.SETUP_ERROR
     assert panel.calls["Open"] == 0
@@ -157,10 +187,20 @@ async def test_discovery_changes_before_setup(hass, panel):
         ("Open", 401, {}, ConfigEntryState.SETUP_ERROR),
     ],
 )
-async def test_initial_failure(hass, panel, endpoint, status, body, state):
+async def test_initial_failure(
+    hass: HomeAssistant,
+    panel: Panel,
+    endpoint: str,
+    status: int,
+    body: dict[str, object],
+    state: ConfigEntryState,
+) -> None:
+    """Map each setup failure to the expected entry state without replaying Open."""
     panel.fail[endpoint] = (status, body)
     result = await user_flow(hass)
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], PANEL)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], dict(PANEL)
+    )
     await hass.async_block_till_done()
     assert result["result"].state is state
     assert panel.calls["Open"] <= 1
@@ -171,8 +211,14 @@ async def test_initial_failure(hass, panel, endpoint, status, body, state):
         )
 
 
-async def test_optional_read_auth_requires_reauth(hass, entry, panel, monkeypatch):
-    now = async_client.monotonic() + 301
+async def test_optional_read_auth_requires_reauth(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Start one reauthentication flow even for an optional read."""
+    now = monotonic() + 301
     monkeypatch.setattr(async_client, "monotonic", lambda: now)
     panel.fail["ComStatus"] = (401, {})
     await entry.runtime_data.async_refresh()
@@ -183,7 +229,9 @@ async def test_optional_read_auth_requires_reauth(hass, entry, panel, monkeypatc
     assert len(flows) == 1 and flows[0]["context"]["source"] == SOURCE_REAUTH
 
 
-async def test_existing_entry_partition_and_interval(hass, entry, panel):
+async def test_existing_entry_partition_and_interval(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """A v1 entry may have a data-only partition and a pre-minimum interval."""
     hass.config_entries.async_update_entry(entry, options={"update_interval": 5})
     assert await hass.config_entries.async_reload(entry.entry_id)

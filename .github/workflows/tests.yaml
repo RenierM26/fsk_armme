@@ -44,11 +44,12 @@ jobs:
             python -m pip install -r requirements-test.txt
           fi
           python -m pip check
-      - name: Ruff lint, Home Assistant formatting and types
+      - name: Ruff lint and Home Assistant formatting
         run: |
           ruff check .
           ruff format --check .
-          python -m mypy custom_components/fsk_armme
+      - name: Strict mypy (integration, simulator and tests)
+        run: python -m mypy --strict custom_components/fsk_armme tests
       - name: Check integration attribute declarations (Pylint W0201)
         run: >-
           python -m pylint --disable=all --enable=attribute-defined-outside-init

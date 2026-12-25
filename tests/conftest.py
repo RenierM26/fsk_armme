@@ -5,6 +5,7 @@ from collections import Counter
 from collections.abc import AsyncIterator
 import json
 from pathlib import Path
+from typing import TypedDict
 
 from aiohttp import web
 from aiohttp.resolver import ThreadedResolver
@@ -13,8 +14,10 @@ from pyfskelec import async_client
 import pytest
 
 from custom_components.fsk_armme.const import DOMAIN
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant import bootstrap, config_entries, loader
-from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant, State
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import aiohttp_client
 
@@ -41,7 +44,7 @@ CAPABILITY = {
     "ZoneBypass": True,
     "PartitionAllStatus": True,
 }
-DISARMED = {
+DISARMED: dict[str, int] = {
     "AwayArmed": False,
     "Alarmed": False,
     "StayArmed1": False,
@@ -50,7 +53,37 @@ DISARMED = {
     "AcFail": False,
 }
 USER = {"username": "test@example.invalid", "password": "example-password"}
-PANEL = {"device_id": "42", "panel_code": "001234", "partition": 2}
+
+
+class PanelInput(TypedDict):
+    """Inputs submitted by the simulator's device step."""
+
+    device_id: str
+    panel_code: str
+    partition: int
+
+
+class ComReport(TypedDict, total=False):
+    """Optional communicator telemetry returned by the simulator."""
+
+    SystemVoltage: str
+    VersionNumber: str
+    Inputs: list[bool]
+    Outputs: list[bool]
+
+
+class PanelPost(TypedDict, total=False):
+    """Fields recorded from the different SDK request bodies."""
+
+    PanelCode: str
+    SessionId: str
+    Partition: int
+    StayId: int
+    ZoneId: int
+    State: bool
+
+
+PANEL: PanelInput = {"device_id": "42", "panel_code": "001234", "partition": 2}
 
 
 class Panel:
@@ -58,10 +91,10 @@ class Panel:
 
     def __init__(self) -> None:
         """Initialize simulated reports and request controls."""
-        self.calls = Counter()
-        self.posts = []
-        self.paths = []
-        self.fail = {}
+        self.calls: Counter[str] = Counter()
+        self.posts: list[tuple[str, PanelPost]] = []
+        self.paths: list[str] = []
+        self.fail: dict[str, tuple[int, object]] = {}
         self.devices = [dict(DEVICE)]
         self.capability = dict(CAPABILITY)
         self.partitions = [dict(DISARMED, Partition=1), dict(DISARMED, Partition=2)]
@@ -69,19 +102,19 @@ class Panel:
             {"IsActive": True, "Bypassed": False, "ZoneId": 1},
             {"IsActive": False, "Bypassed": True, "ZoneId": 2},
         ]
-        self.com = {"SystemVoltage": "13.5 V", "VersionNumber": "1.2.3"}
+        self.com: ComReport = {"SystemVoltage": "13.5 V", "VersionNumber": "1.2.3"}
         self.pause = ""
         self.started = asyncio.Event()
         self.resume = asyncio.Event()
 
-    async def respond(self, request: web.Request) -> web.Response:
+    async def respond(self: Panel, request: web.Request) -> web.Response:
         """Serve only the API surface used by the integration."""
         path = request.path
         name = "Token" if path == "/Token" else path.split("/")[3]
         self.paths.append(path)
         self.calls[name] += 1
         if request.method == "POST" and name != "Token":
-            payload = await request.json()
+            payload: PanelPost = await request.json()
             self.posts.append((name, payload))
         if name == self.pause:
             self.started.set()
@@ -129,7 +162,7 @@ class Panel:
 
 
 @pytest.fixture
-async def panel(monkeypatch) -> AsyncIterator[Panel]:
+async def panel(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Panel]:
     """The SDK only contacts this temporary local server."""
     panel = Panel()
     app = web.Application()
@@ -142,7 +175,8 @@ async def panel(monkeypatch) -> AsyncIterator[Panel]:
 
 
 @pytest.fixture
-def config_dir(tmp_path):
+def config_dir(tmp_path: Path) -> Path:
+    """Expose the checkout to Core in a temporary configuration directory."""
     (tmp_path / "custom_components").symlink_to(
         Path(__file__).resolve().parents[1] / "custom_components"
     )
@@ -150,7 +184,9 @@ def config_dir(tmp_path):
 
 
 @pytest.fixture
-async def hass(config_dir, panel, monkeypatch) -> AsyncIterator[HomeAssistant]:
+async def hass(
+    config_dir: Path, panel: Panel, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[HomeAssistant]:
     """Load a fresh registry and settings directory without installing dependencies."""
     hass = HomeAssistant(str(config_dir))
     hass.config.skip_pip = True
@@ -174,14 +210,30 @@ async def hass(config_dir, panel, monkeypatch) -> AsyncIterator[HomeAssistant]:
 
 
 @pytest.fixture
-async def entry(hass):
+async def entry(hass: HomeAssistant) -> ArmmeConfigEntry:
+    """Complete setup through the real device flow and wait for a loaded entry."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}, data=USER
     )
     assert result["step_id"] == "device", result
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], PANEL)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], dict(PANEL)
+    )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    entry = result["result"]
+    entry: ArmmeConfigEntry = result["result"]
     assert entry.state is config_entries.ConfigEntryState.LOADED
     return entry
+
+
+def require_state(hass: HomeAssistant, entity_id: str | None) -> State:
+    """Require both a registered entity ID and a published state."""
+    assert entity_id is not None
+    state = hass.states.get(entity_id)
+    assert state is not None, entity_id
+    return state
+
+
+def assert_entry_state(entry: ArmmeConfigEntry, expected: ConfigEntryState) -> None:
+    """Check the current state afresh across asynchronous entry transitions."""
+    assert entry.state is expected

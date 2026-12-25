@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
-from .conftest import Panel
+from .conftest import Panel, require_state
 
 GARAGE = "alarm_control_panel.test_panel_garage"
 
@@ -41,7 +41,7 @@ async def test_poll_queued_during_arm(
     assert panel.calls["AwayArm"] == 1
     assert coordinator.last_update_success
     assert coordinator.data.partitions[1].away_armed is False
-    assert hass.states.get(GARAGE).state == "disarmed"
+    assert require_state(hass, GARAGE).state == "disarmed"
 
 
 async def test_poll_queued_during_unconfirmed_write(
@@ -64,7 +64,7 @@ async def test_poll_queued_during_unconfirmed_write(
     assert error.value.translation_key == "unconfirmed"
     assert panel.calls["AwayArm"] == 1
     assert coordinator.last_update_success
-    assert hass.states.get(GARAGE).state == "disarmed"
+    assert require_state(hass, GARAGE).state == "disarmed"
 
 
 async def test_options_reload_during_unconfirmed_close(
@@ -107,8 +107,14 @@ async def test_sparse_zone_response(
     """Zone 2 is the only reported row and cannot supply zone 1's values."""
     panel.zones = [panel.zones[1]]
     await entry.runtime_data.async_refresh()
-    assert hass.states.get("binary_sensor.test_panel_front_door").state == "unavailable"
-    assert hass.states.get("switch.test_panel_front_door_bypass").state == "unavailable"
+    assert (
+        require_state(hass, "binary_sensor.test_panel_front_door").state
+        == "unavailable"
+    )
+    assert (
+        require_state(hass, "switch.test_panel_front_door_bypass").state
+        == "unavailable"
+    )
 
 
 async def test_ac_failure_omitted(
@@ -121,10 +127,10 @@ async def test_ac_failure_omitted(
     assert entity_id is not None
     panel.partitions[1]["AcFail"] = True
     await entry.runtime_data.async_refresh()
-    assert hass.states.get(entity_id).state == "on"
+    assert require_state(hass, entity_id).state == "on"
     del panel.partitions[1]["AcFail"]
     await entry.runtime_data.async_refresh()
-    assert hass.states.get(entity_id).state == "unavailable"
+    assert require_state(hass, entity_id).state == "unavailable"
     panel.partitions[1]["AcFail"] = False
     await entry.runtime_data.async_refresh()
-    assert hass.states.get(entity_id).state == "off"
+    assert require_state(hass, entity_id).state == "off"

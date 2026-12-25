@@ -5,8 +5,11 @@ import json
 
 import pytest
 
+from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
+from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
+from .conftest import Panel
 from .test_connectivity import fail_connections
 from .test_options_labels import rename_first
 from .test_partition_options import fields
@@ -15,8 +18,13 @@ from .test_partition_options import fields
 @pytest.mark.parametrize("missed_poll", [False, True])
 @pytest.mark.parametrize("selection", [{"partition": "1"}, {"extra_partitions": ["1"]}])
 async def test_fresh_choices_on_save(
-    hass, entry, panel, monkeypatch, missed_poll, selection
-):
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
+    missed_poll: bool,
+    selection: dict[str, str | list[str]],
+) -> None:
     """Check current properties even when the last poll did not update names."""
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)
@@ -46,7 +54,9 @@ async def test_fresh_choices_on_save(
     confirmed = await options.async_configure(result["flow_id"], selection)
     assert confirmed["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert entry.runtime_data.partition == int(selection.get("partition", 2))
+    selected = selection.get("partition", "2")
+    assert isinstance(selected, str)
+    assert entry.runtime_data.partition == int(selected)
     assert entry.runtime_data.extra_partitions == (
         (1,) if "extra_partitions" in selection else ()
     )
@@ -66,7 +76,12 @@ async def test_fresh_choices_on_save(
         ),
     ],
 )
-async def test_unverified_target_is_not_saved(hass, entry, panel, failure):
+async def test_unverified_target_is_not_saved(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    failure: tuple[int, dict[str, object]],
+) -> None:
     """An unavailable or unrelated properties response cannot validate a selection."""
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)
@@ -85,7 +100,12 @@ async def test_unverified_target_is_not_saved(hass, entry, panel, failure):
 @pytest.mark.parametrize(
     "changes", [{"read_only": True}, {"communicator_interval": "60"}]
 )
-async def test_non_target_edit_works_offline(hass, entry, panel, changes):
+async def test_non_target_edit_works_offline(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    changes: dict[str, str | bool],
+) -> None:
     """A failed connection must not prevent saving local options."""
     options = hass.config_entries.options
     panel.calls.clear()
@@ -104,7 +124,9 @@ async def test_non_target_edit_works_offline(hass, entry, panel, changes):
     assert panel.calls["GetDeviceProperties"] == panel.calls["Open"] == 0
 
 
-async def test_settings_change_during_name_lookup(hass, entry, panel):
+async def test_settings_change_during_name_lookup(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """Another save while the request is pending must still win."""
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)
@@ -130,7 +152,9 @@ async def test_settings_change_during_name_lookup(hass, entry, panel):
     assert not panel.calls["Open"]
 
 
-async def test_second_rename_during_retry(hass, entry, panel):
+async def test_second_rename_during_retry(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """Recheck a fresh selection even if the name has reverted to the cached one."""
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)
@@ -148,7 +172,9 @@ async def test_second_rename_during_retry(hass, entry, panel):
     options.async_abort(form["flow_id"])
 
 
-async def test_drop_extra_offline(hass, entry, panel):
+async def test_drop_extra_offline(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
     """Removing a monitored partition requires no new target check."""
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)

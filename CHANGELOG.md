@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Zone and partition binary sensors now treat unexpected non-boolean SDK
+  flags as unavailable instead of displaying a potentially incorrect state.
+
 ## [0.3.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.3.0) — 2026-12-25
 
 ### Upgrading from 0.2.0

@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPONENT = ROOT / "custom_components/fsk_armme"
 
 
-def test_manifest_and_translations():
+def test_manifest_and_translations() -> None:
+    """Check Core and SDK compatibility, integration metadata and English strings."""
     repository = json.loads((ROOT / "hacs.json").read_text())
     manifest = json.loads((COMPONENT / "manifest.json").read_text())
     assert Version(version("homeassistant")) >= Version(repository["homeassistant"])

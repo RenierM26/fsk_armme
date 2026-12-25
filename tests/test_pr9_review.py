@@ -17,7 +17,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 
-from .conftest import PANEL, USER, Panel
+from .conftest import PANEL, USER, Panel, require_state
 from .test_config_flow import user_flow
 from .test_controls import BYPASS, command
 from .test_monitoring import configure, sensor
@@ -102,7 +102,9 @@ async def test_options_ignore_another_panels_names(
     form = await user_flow(hass)
     expected = [{"value": "1", "label": "1"}, {"value": "2", "label": "2"}]
     assert fields(form)["partition"]["selector"]["select"]["options"] == expected
-    result = await hass.config_entries.flow.async_configure(form["flow_id"], PANEL)
+    result = await hass.config_entries.flow.async_configure(
+        form["flow_id"], dict(PANEL)
+    )
     await hass.async_block_till_done()
     entry = result["result"]
     assert entry.data["device_id"] == 42
@@ -136,11 +138,11 @@ async def test_partial_report_does_not_register_fallback_bypass(
     row = panel.partitions.pop()
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
-    assert hass.states.get(BYPASS).state == "unavailable"
+    assert require_state(hass, BYPASS).state == "unavailable"
     panel.partitions.append(row)
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
-    assert hass.states.get(BYPASS).state == "off"
+    assert require_state(hass, BYPASS).state == "off"
     assert sensor(hass, "zone-1-bypassed") is None
 
 
