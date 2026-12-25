@@ -1,6 +1,7 @@
 """Configure one ArmME panel per entry, retaining the v1 schema."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import probatio
@@ -28,7 +29,9 @@ from homeassistant.helpers.selector import (
 )
 
 from .api import (
-    async_get_panel_names,
+    PanelIdentityError,
+    async_bind_serial,
+    async_get_panel_metadata,
     configured_partition,
     create_client,
     eligible,
@@ -46,6 +49,7 @@ from .const import (
     CONF_OPEN_REJECTED,
     CONF_PANEL_CODE,
     CONF_PARTITION,
+    CONF_PENDING_ASSIGNMENT,
     CONF_READ_ONLY,
     CONF_SESSION_ENDED,
     CONF_SESSION_UNCONFIRMED,
@@ -75,6 +79,57 @@ def _partition_choices(count: int, names: Mapping[str, str]) -> list[SelectOptio
         )
         for n in range(1, count + 1)
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class _Targets:
+    """A consistent set of names, capacity and access for one account lookup."""
+
+    device: DeviceSummary
+    limit: int
+    names: DeviceConfigNames
+
+    @property
+    def choices(self) -> list[SelectOptionDict]:
+        """Return the labels for this capacity, or the numeric fallback."""
+        return _partition_choices(self.limit, self.names.partition_names or {})
+
+    def permits(self, number: int) -> bool:
+        """Never infer a writable assignment from a dropdown choice."""
+        return (
+            not self.limit or number <= self.limit
+        ) and self.device.has_partition_access(number)
+
+
+async def _async_targets(
+    client: AsyncArmMEClient, device_id: int, *, initial_partition: int | None = None
+) -> _Targets:
+    """Read the current account scope and limits without sending a panel code."""
+    device = await client.get_device_by_id(device_id)
+    if device is None or not eligible(device):
+        raise PanelIdentityError("Panel no longer available")
+    # A properties outage must never mask a known denial or capacity change.
+    if initial_partition is not None and not device.has_partition_access(
+        initial_partition
+    ):
+        raise PanelIdentityError("Partition not assigned")
+    capability = await client.get_device_capability(device_id)
+    if (
+        initial_partition is not None
+        and capability.partitions
+        and initial_partition > capability.partitions
+    ):
+        raise PanelIdentityError("Partition no longer available")
+    if capability.device_type_id != device.device_type_id:
+        raise ArmMERequestError("Unexpected device type")
+    device, names = await async_get_panel_metadata(
+        client, device, verify=True, numeric_fallback=initial_partition is not None
+    )
+    return _Targets(device, capability.partitions, names)
+
+
+def _labels(choices: list[SelectOptionDict]) -> dict[int, str]:
+    return {int(o["value"]): o["label"] for o in choices}
 
 
 class _PartitionSelector(SelectSelector):
@@ -107,6 +162,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     _device_id: str
     _limit = 0
     _choices: list[SelectOptionDict]
+    _metadata_pending = False
 
     async def _discover(self, username: str, password: str) -> str | None:
         """Check the account and keep only eligible devices, never a session."""
@@ -177,11 +233,15 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         device = self._devices[device_id]
         names: dict[str, str] = {}
         self._limit = 0
+        self._metadata_pending = False
         try:
             cap = await self._client.get_device_capability(device.device_id)
-            if cap.device_type_id == device.device_type_id and cap.partitions > 0:
+            if cap.device_type_id != device.device_type_id:
+                self._metadata_pending = True
+            elif cap.partitions > 0:
                 self._limit = cap.partitions
-                labels = await async_get_panel_names(self._client, device.device_id)
+                device, labels = await async_get_panel_metadata(self._client, device)
+                self._devices[device_id] = device
                 names = labels.partition_names or {}
         except ArmMEAuthError:
             return self.async_show_form(
@@ -189,11 +249,49 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 data_schema=self._user_schema(),
                 errors={"base": "invalid_auth"},
             )
+        except PanelIdentityError:
+            # Do not display any metadata from a contradictory serial.
+            names = {}
         except ArmMERequestError:
-            # Preserve setup retries during a metadata outage. Setup rechecks capacity.
-            pass
+            self._metadata_pending = True
         self._choices = _partition_choices(self._limit, names)
         return await self.async_step_device()
+
+    async def _async_validate_initial(
+        self, device: DeviceSummary, target: int
+    ) -> str | None:
+        """Confirm the selected partition without adopting a replacement panel."""
+        try:
+            fresh = await _async_targets(
+                self._client, device.device_id, initial_partition=target
+            )
+        except ArmMEAuthError:
+            return "invalid_auth"
+        except PanelIdentityError:
+            return "cannot_verify_partition"
+        except ArmMERequestError:
+            # Keep Core's existing retry path for a setup that began with
+            # unavailable metadata. Never degrade a previously verified choice.
+            if self._metadata_pending and device.has_partition_access(target):
+                return None
+            return "cannot_verify_partition"
+        if fresh.device.device_type_id != device.device_type_id or (
+            self._limit and not fresh.limit
+        ):
+            return "cannot_verify_partition"
+        choices = fresh.choices
+        changed = _labels(choices).get(target) != _labels(self._choices).get(target)
+        if device.serial_no and device.serial_no != fresh.device.serial_no:
+            # Never show another serial's labels or adopt its identity. Preserve
+            # the original binding for Core's setup error if the choice is unchanged.
+            return "cannot_verify_partition" if changed else None
+        self._devices[self._device_id] = fresh.device
+        self._limit = fresh.limit
+        self._choices = choices
+        self._metadata_pending = False
+        if changed:
+            return "partition_names_changed"
+        return None
 
     async def async_step_device(
         self, user_input: dict[str, Any] | None = None
@@ -222,6 +320,8 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             elif not valid_panel_code(user_input[CONF_PANEL_CODE]):
                 partition = target
                 errors[CONF_PANEL_CODE] = "invalid_code"
+            elif error := await self._async_validate_initial(device, target):
+                errors["base"] = error
             else:
                 partition = target
                 await self.async_set_unique_id(
@@ -234,17 +334,21 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                     for entry in self._async_current_entries()
                 ):
                     return self.async_abort(reason="already_configured")
+                data = {
+                    CONF_USERNAME: self._username,
+                    CONF_PASSWORD: self._password,
+                    CONF_PANEL_CODE: user_input[CONF_PANEL_CODE],
+                    CONF_DEVICE_ID: device.device_id,
+                    CONF_DEVICE_SERIAL: self._devices[selected].serial_no,
+                    CONF_DEVICE_NAME: device.name,
+                    CONF_PARTITION: partition,
+                    # Even verified metadata can go stale before the first
+                    # successful panel read, including during Core retries.
+                    CONF_PENDING_ASSIGNMENT: True,
+                }
                 return self.async_create_entry(
                     title=title,
-                    data={
-                        CONF_USERNAME: self._username,
-                        CONF_PASSWORD: self._password,
-                        CONF_PANEL_CODE: user_input[CONF_PANEL_CODE],
-                        CONF_DEVICE_ID: device.device_id,
-                        CONF_DEVICE_SERIAL: device.serial_no,
-                        CONF_DEVICE_NAME: device.name,
-                        CONF_PARTITION: partition,
-                    },
+                    data=data,
                     options={
                         CONF_PARTITION: partition,
                         CONF_UPDATE_INTERVAL: _DEFAULT_SECONDS,
@@ -337,6 +441,29 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def _async_validate_credentials(
+        self, entry: ArmmeConfigEntry, password: str
+    ) -> str | None:
+        """Distinguish missing panels from credential or service failures."""
+        if error := await self._discover(entry.data[CONF_USERNAME], password):
+            return error
+        key = str(entry.data[CONF_DEVICE_ID])
+        device = self._devices.get(key)
+        if device is None:
+            return "device_missing"
+        try:
+            device, _ = await async_get_panel_metadata(self._client, device)
+        except PanelIdentityError:
+            return "device_missing"
+        except ArmMEAuthError:
+            return "invalid_auth"
+        except ArmMERequestError:
+            return "cannot_connect"
+        if not matches_entry(device, entry):
+            return "device_missing"
+        self._devices[key] = device
+        return None
+
     async def _credentials(
         self, entry: ArmmeConfigEntry, step: str, user_input: dict[str, Any] | None
     ) -> ConfigFlowResult:
@@ -355,12 +482,15 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors[CONF_SESSION_ENDED] = "confirmation_required"
             elif not valid_panel_code(code):
                 errors[CONF_PANEL_CODE] = "invalid_code"
-            elif error := await self._discover(entry.data[CONF_USERNAME], password):
+            elif error := await self._async_validate_credentials(entry, password):
                 errors["base"] = error
-            elif not any(matches_entry(d, entry.data) for d in self._devices.values()):
-                errors["base"] = "device_missing"
             else:
-                updates = {CONF_PASSWORD: password, CONF_PANEL_CODE: code}
+                device = self._devices[str(entry.data[CONF_DEVICE_ID])]
+                updates = {
+                    CONF_PASSWORD: password,
+                    CONF_PANEL_CODE: code,
+                    CONF_DEVICE_SERIAL: device.serial_no,
+                }
                 if step == "reconfigure":
                     return self._reconfigure(entry, updates)
                 # Reauthentication alone never confirms an uncertain session.
@@ -382,38 +512,24 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
 
     _original_options: Mapping[str, Any] | None = None
     _displayed_labels: dict[int, str]
-    _refreshed: tuple[DeviceConfigNames, list[SelectOptionDict]] | None = None
+    _refreshed: tuple[DeviceConfigNames | None, _Targets] | None = None
 
     def _selection_changed(
         self, selected: set[int], choices: list[SelectOptionDict]
     ) -> bool:
         """Compare only the selected targets, including the numeric fallback."""
-        labels = {int(o["value"]): o["label"] for o in choices}
+        labels = _labels(choices)
         return any(self._displayed_labels.get(n) != labels.get(n) for n in selected)
 
-    async def _async_fresh_choices(
-        self, data: Mapping[str, Any], limit: int
-    ) -> list[SelectOptionDict] | None:
-        """Check properties without a PIN or waiting on the coordinator's session lock."""
+    async def _async_fresh_targets(self, data: Mapping[str, Any]) -> _Targets | None:
+        """Use a metadata-only client so options never wait behind a panel session."""
         client = create_client(self.hass)
-        device_id = int(data[CONF_DEVICE_ID])
         try:
             await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
-            properties = await client.get_device_properties(device_id)
+            targets = await _async_targets(client, int(data[CONF_DEVICE_ID]))
         except ArmMEAuthError, ArmMERequestError:
             return None
-        serial = data.get(CONF_DEVICE_SERIAL)
-        if properties.device_id != device_id or (
-            serial and properties.serial_no and properties.serial_no != serial
-        ):
-            return None
-        names = properties.names_for(device_id).partition_names
-        if names is not None and (
-            not isinstance(names, Mapping)
-            or not all(isinstance(v, str) for v in names.values())
-        ):
-            return None
-        return _partition_choices(limit, names or {})
+        return targets if matches_entry(targets.device, self.config_entry) else None
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -438,10 +554,13 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         coordinator = entry.runtime_data if state is ConfigEntryState.LOADED else None
         limit = coordinator.capability.partitions if coordinator else 0
         names = coordinator.names if coordinator else None
-        # A retry can show newer labels than the coordinator. Keep those choices
-        # local to this form, and only until the next discovery.
+        # Retain refreshed choices for a confirmation, including during setup retry.
+        device = coordinator.device if coordinator else None
         if self._refreshed and self._refreshed[0] is names:
-            choices = self._refreshed[1]
+            updated = self._refreshed[1]
+            limit = updated.limit
+            device = updated.device
+            choices = updated.choices
         else:
             choices = (
                 _partition_choices(limit, names.partition_names or {}) if names else []
@@ -449,7 +568,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         accessible = {
             int(o["value"])
             for o in choices
-            if coordinator and coordinator.device.has_partition_access(int(o["value"]))
+            if device and device.has_partition_access(int(o["value"]))
         }
         errors = {}
         if user_input is not None:
@@ -484,7 +603,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 n != target and n not in saved_extra for n in extra
             ):
                 data = entry.data
-                fresh = await self._async_fresh_choices(data, limit)
+                fresh = await self._async_fresh_targets(data)
                 # Another save, reload or discovery may have won during the lookup.
                 if (
                     self.hass.config_entries.async_get_entry(entry.entry_id)
@@ -499,13 +618,39 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     or (coordinator is not None and coordinator.names is not names)
                 ):
                     return self.async_abort(reason="options_changed")
-                if fresh is None:
+                if (
+                    fresh is not None
+                    and coordinator is not None
+                    and fresh.device.device_type_id != coordinator.device.device_type_id
+                ):
+                    fresh = None
+                if fresh is not None:
+                    # The panel identity is verified independently of whether
+                    # this account can select the requested partitions.
+                    async_bind_serial(self.hass, entry, fresh.device)
+                if (
+                    fresh is None
+                    or not fresh.limit
+                    or not all(fresh.permits(n) for n in selected_ids | {target})
+                ):
                     errors["base"] = "cannot_verify_partition"
-                elif self._selection_changed(selected_ids, fresh):
+                elif self._selection_changed(selected_ids, fresh.choices):
                     errors["base"] = "partition_names_changed"
-                    choices = fresh
-                    if names is not None:
-                        self._refreshed = (names, fresh)
+                    choices = fresh.choices
+                    accessible = {
+                        int(o["value"])
+                        for o in choices
+                        if fresh.permits(int(o["value"]))
+                    }
+                    self._refreshed = (names, fresh)
+                if coordinator and (
+                    fresh is None
+                    or fresh.names.partition_names != coordinator.names.partition_names
+                    or fresh.names.zone_names != coordinator.names.zone_names
+                    or fresh.device != coordinator.device
+                    or fresh.limit != coordinator.capability.partitions
+                ):
+                    coordinator.async_invalidate_metadata()
 
             if not errors:
                 return self.async_create_entry(
@@ -552,7 +697,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 )
             )
         # A validation retry presents a new set of labels to the user.
-        self._displayed_labels = {int(o["value"]): o["label"] for o in choices}
+        self._displayed_labels = _labels(choices)
         return self.async_show_form(
             step_id="init",
             description_placeholders={"current": str(current) if current else "—"},

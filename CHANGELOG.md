@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Verify the account assignment, panel identity and labels before controls.
+  Refuse unverifiable targets without replaying commands. Use pyfskelec
+  0.3.6 to show the state that prevented a mode change without opening
+  another session. PIN and session safeguards remain separate.
+- Recheck setup and new monitoring targets before saving. Stale names
+  disable controls until rediscovery, even if Configure is cancelled.
+  Other settings can still be saved offline. Invalid optional labels
+  no longer prevent entities from loading.
+- Keep the first verified serial even if setup later fails a capability
+  or partition check, a command is refused or Configure rejects a change.
+  A legacy null serial no longer blocks setup. Conflicting serials still
+  block access. Existing entry and entity IDs are unchanged.
+- Recheck partition access before each setup retry until the first
+  successful panel read, even if initial validation succeeded. A denied
+  partition no longer blocks commands on other authorized partitions.
+  Drop revoked additional partitions' readings and skip their zone requests.
+  Recheck saved additional partitions on the first poll at or after
+  15 minutes, even in read-only mode. Monitoring resumes without a reload
+  when the panel reports a restored partition count and confirms access.
+  Known access denials keep the faster five-minute check.
+- Distinguish authentication and connection errors from a missing panel
+  during reconfiguration and reauthentication.
+- User calls to `fsk_armme.arm_stay_profile` now require administrator access.
+  Standard alarm permissions are unchanged. No manual SDK update is needed.
 - Zone and partition binary sensors now treat unexpected non-boolean SDK
   flags as unavailable instead of displaying a potentially incorrect state.
 

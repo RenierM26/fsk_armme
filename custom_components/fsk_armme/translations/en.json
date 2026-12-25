@@ -59,6 +59,8 @@
       "device_missing": "The configured panel is missing, disabled or no longer matches this account.",
       "invalid_code": "Enter the numeric panel code using digits 0–9.",
       "confirmation_required": "Check the previous session before continuing.",
+      "cannot_verify_partition": "ArmME couldn't verify this device, its partition count or your access. Check the panel and try again.",
+      "partition_names_changed": "The selected partition name changed. Check the current name and number before confirming.",
       "invalid_partition": "Select an existing positive, whole partition number."
     },
     "abort": {
@@ -91,7 +93,7 @@
       "options_changed": "ArmME settings or selected partitions changed while this form was open. Nothing was saved. Reopen Configure and check the partition names, numbers and read-only mode before saving."
     },
     "error": {
-      "cannot_verify_partition": "ArmME couldn't verify the selected partitions. Nothing was saved. Check the connection and select the partitions again, or keep the current targets to change other settings.",
+      "cannot_verify_partition": "ArmME couldn't verify the selected partitions or your access. Nothing was saved. Check the connection, panel and account permissions, or keep the current targets to change other settings.",
       "partition_names_changed": "A selected partition name changed. Nothing was saved. Check the updated names and numbers, then select the partitions again.",
       "interval_too_short": "For a new polling interval, enter a whole number of seconds from 15 to 86400.",
       "invalid_partition": "Select an existing partition.",
@@ -189,7 +191,7 @@
       "message": "Enter the numeric panel code using digits 0–9."
     },
     "invalid_partition": {
-      "message": "The configured partition does not exist. Check the integration options."
+      "message": "The configured partition doesn't exist or isn't assigned to this account. Check the partition number and sharing permissions in ArmME."
     },
     "device_missing": {
       "message": "The configured panel is missing, disabled or no longer matches this account."
@@ -235,7 +237,7 @@
   "services": {
     "arm_stay_profile": {
       "name": "Arm a stay profile",
-      "description": "Arm the selected partition using its configured code and a supported stay profile. This does not disarm or change an armed profile.",
+      "description": "Administrator access required. Arm the selected partition using its configured code and a supported stay profile. This does not disarm or change an armed profile.",
       "fields": {
         "profile": {
           "name": "Stay profile",

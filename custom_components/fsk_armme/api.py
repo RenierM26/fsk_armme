@@ -1,14 +1,14 @@
 """ArmME client construction and validation shared by setup and discovery."""
 
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from aiohttp import ClientSession
-from pyfskelec import DeviceSummary
+from pyfskelec import ArmMERequestError, DeviceSummary
 from pyfskelec.async_client import AsyncArmMEClient
 from pyfskelec.models import DeviceConfigNames
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
@@ -52,12 +52,36 @@ def configured_partition(entry: ArmmeConfigEntry) -> int | None:
     )
 
 
-async def async_get_panel_names(
-    client: AsyncArmMEClient, device_id: int
-) -> DeviceConfigNames:
-    """Never label selectors, zones or controls with another panel's metadata."""
-    properties = await client.get_device_properties(device_id)
-    return properties.names_for(device_id)
+class PanelIdentityError(ArmMERequestError):
+    """The requested device and the provider's metadata disagree."""
+
+
+async def async_get_panel_metadata(
+    client: AsyncArmMEClient,
+    device: DeviceSummary,
+    *,
+    verify: bool = False,
+    numeric_fallback: bool = False,
+) -> tuple[DeviceSummary, DeviceConfigNames]:
+    """Reject conflicting identities and keep bad optional labels out of entities."""
+    properties = await client.get_device_properties(device.device_id)
+    if (
+        device.serial_no
+        and properties.serial_no
+        and properties.serial_no != device.serial_no
+    ):
+        raise PanelIdentityError("Inconsistent serial numbers")
+    if properties.device_id != device.device_id:
+        if verify and (not numeric_fallback or properties.serial_no):
+            raise PanelIdentityError("Unexpected device ID")
+        # As in v1, an unrelated properties response supplies no names.
+        return device, DeviceConfigNames.from_json_string(None)
+    if not device.serial_no and properties.serial_no:
+        device = replace(device, serial_no=properties.serial_no)
+    names = properties.names_for(device.device_id, serial_no=device.serial_no)
+    if verify and names.invalid_fields:
+        raise PanelIdentityError("Cannot verify panel labels")
+    return device, names
 
 
 def create_client(
@@ -83,13 +107,43 @@ def eligible(device: DeviceSummary) -> bool:
     )
 
 
-def matches_entry(device: DeviceSummary, data: Mapping[str, Any]) -> bool:
+def matches_entry(device: DeviceSummary, entry: ArmmeConfigEntry) -> bool:
     """Never send the saved code to a different panel after rediscovery."""
+    serial = entry.data.get(CONF_DEVICE_SERIAL)
     return (
         eligible(device)
-        and device.device_id == int(data[CONF_DEVICE_ID])
+        and device.device_id == int(entry.data[CONF_DEVICE_ID])
         and (
-            not data.get(CONF_DEVICE_SERIAL)
-            or device.serial_no == data[CONF_DEVICE_SERIAL]
+            not serial
+            or device.serial_no == serial
+            # Older SDKs stringified JSON null in both enrollment fields.
+            # Only migrate this pair when the panel still reports no serial.
+            or (serial == entry.unique_id == "None" and not device.serial_no)
         )
     )
+
+
+@callback
+def async_bind_serial(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, device: DeviceSummary
+) -> None:
+    """Remember a verified late serial or normalize legacy null, never rename IDs."""
+    if device.serial_no != entry.data.get(CONF_DEVICE_SERIAL, "") and matches_entry(
+        device, entry
+    ):
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_DEVICE_SERIAL: device.serial_no}
+        )
+
+
+async def async_get_bound_panel(
+    client: AsyncArmMEClient, entry: ArmmeConfigEntry, *, verify: bool = False
+) -> tuple[DeviceSummary, DeviceConfigNames]:
+    """Resolve the stored identity before using a saved PIN or accepting labels."""
+    device = await client.get_device_by_id(int(entry.data[CONF_DEVICE_ID]))
+    if device is None or not eligible(device):
+        raise PanelIdentityError("Missing device")
+    device, names = await async_get_panel_metadata(client, device, verify=verify)
+    if not matches_entry(device, entry):
+        raise PanelIdentityError("Changed device")
+    return device, names

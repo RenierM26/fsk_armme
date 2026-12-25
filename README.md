@@ -54,7 +54,7 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs [pyfskelec 0.3.5](https://pypi.org/project/pyfskelec/0.3.5/)
+Home Assistant installs [pyfskelec 0.3.6](https://pypi.org/project/pyfskelec/0.3.6/)
 with async support automatically. If you used a PR preview, replace the
 entire component and restart Home Assistant. No manual SDK update is needed.
 
@@ -75,8 +75,10 @@ refer to. Review any automations using them before changing partitions.
 
 ArmME lists partitions during setup without opening a panel session.
 The list shows the panel's names and numbers when available. If the count
-is unknown, enter a positive whole number. Setup checks the panel's
-reported limit again before opening a session.
+is unknown, enter a positive whole number. Setup checks your selection
+against the account, reported limit and current labels before the first
+session. If a selected name changed, review the new name and number and
+select the partition again. Missing labels fall back to numbers.
 
 Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**:
 
@@ -88,6 +90,13 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   primary to see more zones. Selecting the primary again has no effect.
   This does not change the per-partition alarm controls. If a partition
   becomes primary, its extra sensors stop updating; use the primary ones.
+  ArmME rechecks saved extra partitions on the first poll at or after
+  15 minutes, even in read-only mode. If the panel reports fewer partitions
+  or omits the count, affected sensors stay unavailable until a check
+  confirms capacity and access and fresh readings arrive. Between checks
+  ArmME uses the last verified assignments. If the lookup fails, that poll
+  skips all panel sessions, including the primary, rather than using stale
+  access.
 - **Read-only mode** blocks new arm, disarm and bypass commands for the
   entire entry. It also applies to automations and the stay-profile action.
   It does not cancel a command already in progress. Monitoring still opens
@@ -101,8 +110,9 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   snapshot, including each additional partition. Maximum: 86400 seconds.
 
 Before changing the primary partition or adding a monitored partition,
-ArmME checks the latest names with the cloud service without opening a
-panel session. If a selected name changed, nothing is saved. Check the
+ArmME verifies panel identity, current capacity, partition access and
+names with the cloud service without opening a panel session. If a
+selected name changed, nothing is saved. Check the
 updated names and numbers and select the partitions again. If the lookup
 fails, keep the current targets to save other settings, including read-only
 mode, while offline.
@@ -159,9 +169,27 @@ Short-lived changes between polls may not be observed.
 
 ## Controls and safety
 
-- The integration checks panel capabilities and partition access. Home uses
-  stay profile 1. Night uses sleep, when supported. The SDK checks support and
-  current state again before writing. It skips an already satisfied request.
+- Before each control action, ArmME fetches the current account assignment,
+  panel identity, capabilities and labels. If it cannot verify the target,
+  it does not send the panel code or command for that action. If labels
+  changed, controls remain unavailable until metadata refreshes, even if you
+  cancel Configure. Entity IDs stay the same.
+- Losing access to one partition doesn't block a command on another
+  assigned partition. The next command still verifies its own target.
+  When ArmME reports that an additional monitored partition is no longer
+  assigned, its zone sensors become unavailable and polling skips it.
+  After a command detects an assignment change, the next poll rechecks
+  access. If access is still missing, ArmME checks again on the first
+  poll after five minutes and repeats until access returns. Zone sensors
+  wait for fresh readings; no command is replayed.
+- ArmME saves the first verified serial even if setup then fails to
+  confirm capabilities or partition access. The entry and entity IDs stay
+  the same. A different serial at the same device ID or conflicting serials
+  stop access. Confirm any hardware replacement before configuring a new panel.
+- Home uses stay profile 1. Night uses sleep, when supported. The SDK checks
+  support and current state before writing. It skips an already satisfied
+  request. If the panel state prevents arming, Home Assistant updates the
+  status without retrying the command.
 - If no action code is supplied, the integration uses the configured panel
   code. Bypass switches use that stored code too. Restrict access to these
   entities and protect your Home Assistant configuration and backups.
@@ -172,8 +200,9 @@ Short-lived changes between polls may not be observed.
 
 ### Numbered stay profiles
 
-Use **FSK ArmME (MiFalcon): Arm a stay profile** for a partition that
-supports multiple stay profiles. Replace the example entity with the
+**FSK ArmME (MiFalcon): Arm a stay profile** requires administrator
+access for user calls. This restriction does not change permissions for
+standard alarm actions. Replace the example entity with the
 intended alarm partition:
 
 ```yaml
@@ -255,9 +284,10 @@ ArmME can assign access to the entire panel (`Partition: -1`) or list specific
 partitions. Keep a **positive** partition number in **Configure** in either
 case. A panel-wide assignment never changes the selected target.
 `partition_not_in_access_list` means that the account lists other partitions
-but not the selected one. Check sharing permissions in ArmME and reload the
-integration after a change. Do not switch partitions just to clear this
-warning: doing so retargets the existing zone entities.
+but not the selected one. Check sharing permissions in ArmME. After a change,
+wait for the next access check or reload the integration for an immediate
+check. Do not switch partitions just to clear this warning: doing so
+retargets the existing zone entities.
 
 Use **Reconfigure** to change the password or panel code. When prompted to
 reauthenticate, use the same ArmME account. Neither flow switches an existing

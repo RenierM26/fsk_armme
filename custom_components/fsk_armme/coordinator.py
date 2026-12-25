@@ -1,12 +1,13 @@
 """One HTTPS polling and command lifecycle per ArmME config entry."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
 import logging
-from typing import Literal
+from time import monotonic
+from typing import Any, Literal
 
 from pyfskelec import (
     ArmMEAuthError,
@@ -17,6 +18,7 @@ from pyfskelec import (
     PanelOpenNotSentError,
     PanelOpenRejectedError,
     PanelSessionError,
+    PartitionStateRejectedError,
     PartitionStatus,
     ZoneStatus,
     bypass_blocked_reason as sdk_bypass_blocked_reason,
@@ -42,17 +44,18 @@ from homeassistant.helpers.update_coordinator import (
 )
 
 from .api import (
-    async_get_panel_names,
+    PanelIdentityError,
+    async_bind_serial,
+    async_get_bound_panel,
     configured_partition,
     create_client,
-    matches_entry,
 )
 from .const import (
     COMMUNICATOR_INTERVAL,
     CONF_COM_INTERVAL,
-    CONF_DEVICE_ID,
     CONF_EXTRA_PARTITIONS,
     CONF_PANEL_CODE,
+    CONF_PENDING_ASSIGNMENT,
     CONF_READ_ONLY,
     CONF_UPDATE_INTERVAL,
     DEFAULT_UPDATE_INTERVAL,
@@ -63,6 +66,8 @@ from .session_recovery import blocked_reason, defer_session
 from .transport import PanelTransport
 
 _LOGGER = logging.getLogger(__name__)
+_ACCESS_RECHECK_INTERVAL = timedelta(minutes=5).total_seconds()
+_EXTRA_ACCESS_INTERVAL = timedelta(minutes=15).total_seconds()
 
 type ArmmeConfigEntry = ConfigEntry[ArmmeDataUpdateCoordinator]
 type Mode = Literal["stay", "away", "sleep", "disarm"]
@@ -71,6 +76,8 @@ type Mode = Literal["stay", "away", "sleep", "disarm"]
 class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     """Share immutable snapshots; never retain a panel session ID."""
 
+    _entry_data: Mapping[str, Any]
+    _entry_options: Mapping[str, Any]
     client: AsyncArmMEClient
     device: DeviceSummary
     names: DeviceConfigNames
@@ -103,6 +110,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         )
         self._transport = PanelTransport(hass)
         self._needs_rediscovery = False
+        self._refresh_access_at: float | None = None
         self.extra_partitions: tuple[int, ...] = ()
         self.extra_zones: dict[int, tuple[ZoneStatus, ...]] = {}
         # Extend the SDK transaction boundary through state publication and unload.
@@ -123,7 +131,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self._last_published = current
         super().async_update_listeners()
 
-    async def _async_setup(self) -> None:
+    async def _async_setup(self, *, recheck_access: bool = False) -> None:
         """Resolve identity and capabilities at startup and before resuming polling."""
         state = self.entry.state
         data = self.entry.data
@@ -132,20 +140,44 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="invalid_code"
             )
-        client = create_client(
-            self.hass,
-            communicator_seconds=self.communicator_seconds,
-            session=self._transport.session,
-        )
+
+        def check_entry() -> None:
+            """Never combine an old login with replacement credentials or targets."""
+            if (
+                self._closing
+                or self.entry.state is not state
+                or self.entry.data is not data
+                or self.entry.options is not options
+            ):
+                raise UpdateFailed("Entry changing")
+
         try:
-            await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
-            device = await client.get_device_by_id(int(data[CONF_DEVICE_ID]))
-            if device is None or not matches_entry(device, data):
-                raise ConfigEntryError(
-                    translation_domain=DOMAIN, translation_key="device_missing"
+            if recheck_access:
+                # Checking assignments is not a reconnect. Keep the current
+                # login and communicator cache, never mix in replacement data.
+                if data is not self._entry_data or options is not self._entry_options:
+                    raise UpdateFailed("Entry changing")
+                client = self.client
+            else:
+                client = create_client(
+                    self.hass,
+                    communicator_seconds=self.communicator_seconds,
+                    session=self._transport.session,
                 )
-            names = await async_get_panel_names(client, device.device_id)
+                await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
+            device, names = await async_get_bound_panel(client, self.entry)
+            # The identity is verified even if capability or access checks fail.
+            check_entry()
+            async_bind_serial(self.hass, self.entry, device)
+            data = self.entry.data
+            if recheck_access:
+                # A later poll can retry with this login after a capability outage.
+                self._entry_data = data
             capability = await client.get_device_capability(device.device_id)
+        except PanelIdentityError:
+            raise ConfigEntryError(
+                translation_domain=DOMAIN, translation_key="device_missing"
+            ) from None
         except ArmMEAuthError:
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="auth"
@@ -158,35 +190,36 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key="bad_capability"
             )
-        if capability.partitions and self.partition > capability.partitions:
+        if (capability.partitions and self.partition > capability.partitions) or (
+            data.get(CONF_PENDING_ASSIGNMENT)
+            and not device.has_partition_access(self.partition)
+        ):
             raise ConfigEntryError(
                 translation_domain=DOMAIN, translation_key="invalid_partition"
             )
 
-        # A reload or credential change can start while reconnecting. Do not
-        # combine the old login with a replacement PIN or changed targets.
-        if (
-            self._closing
-            or self.entry.state is not state
-            or self.entry.data is not data
-            or self.entry.options is not options
-        ):
-            raise UpdateFailed("Entry changing")
+        check_entry()
+        self._entry_data = data
+        self._entry_options = options
         self.client = client
-        self.device = device
         self.names = names
-        self.capability = capability
         self._needs_rediscovery = False
+        self._refresh_access_at = None
+        self._set_scope(device, capability)
+
+    @callback
+    def _set_scope(self, device: DeviceSummary, capability: DeviceCapability) -> None:
+        """Apply account and capability changes before publishing any cached rows."""
+        self.device = device
+        self.capability = capability
         # Access and capabilities can change even if all status rows match.
         self._last_published = None
-
         # The primary keeps the v1 IDs and remains the sole bypass target.
-        # Extra targets are opt-in and rechecked against current metadata on every load.
         self.extra_partitions = tuple(
             sorted(
                 {
                     n
-                    for n in options.get(CONF_EXTRA_PARTITIONS, ())
+                    for n in self._entry_options.get(CONF_EXTRA_PARTITIONS, ())
                     if type(n) is int
                     and n != self.partition
                     and 1 <= n <= self.capability.partitions
@@ -194,6 +227,37 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 }
             )
         )
+
+        self.extra_zones = {
+            number: zones
+            for number, zones in self.extra_zones.items()
+            if number in self.extra_partitions
+        }
+
+    def _schedule_access_recheck(self, snapshot: MonitoringSnapshot) -> None:
+        """Recheck monitored extras periodically and denied targets sooner."""
+        targets = (
+            self.partition,
+            *self._entry_options.get(CONF_EXTRA_PARTITIONS, ()),
+            *range(1, len(snapshot.partitions) + 1),
+        )
+        if any(
+            type(n) is int
+            and 1 <= n <= self.capability.partitions
+            and not self.device.has_partition_access(n)
+            for n in targets
+        ):
+            interval = _ACCESS_RECHECK_INTERVAL
+        elif self._entry_options.get(CONF_EXTRA_PARTITIONS):
+            interval = _EXTRA_ACCESS_INTERVAL
+        else:
+            return
+
+        # A newly reported denial can bring the check forward. Ordinary
+        # polls must never push an existing deadline further into the future.
+        deadline = monotonic() + interval
+        if self._refresh_access_at is None or deadline < self._refresh_access_at:
+            self._refresh_access_at = deadline
 
     async def _async_update_data(self) -> MonitoringSnapshot:
         """Let the SDK own open/read/close, including cancellation and optional COM."""
@@ -236,10 +300,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise UpdateFailedUnreachable(
                     translation_domain=DOMAIN, translation_key=reason
                 )
-            if self._needs_rediscovery:
+            if self._needs_rediscovery or (
+                self._refresh_access_at is not None
+                and monotonic() >= self._refresh_access_at
+            ):
                 # An uncertain session or refused Open is blocked above.
-                # Recheck identity and access before resuming normal polling.
-                await self._async_setup()
+                # Reconnect takes precedence over a scheduled assignment check.
+                await self._async_setup(recheck_access=not self._needs_rediscovery)
                 if self.entry.state is not ConfigEntryState.LOADED:
                     raise UpdateFailed("Entry changing")
             pin = self.entry.data[CONF_PANEL_CODE]
@@ -285,7 +352,10 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 primary = await self.client.read_snapshot(
                     self.device, pin, partition=self.partition
                 )
+                if self._entry_data.get(CONF_PENDING_ASSIGNMENT):
+                    self._confirm_assignment()
                 self.extra_zones = extra
+                self._schedule_access_recheck(primary)
                 self._check_entity_labels()
             except asyncio.CancelledError as err:
                 self._record_cancellation(pin, err)
@@ -322,6 +392,19 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 ) from None
             else:
                 return primary
+
+    @callback
+    def _confirm_assignment(self) -> None:
+        """End deferred enrollment only after a successful read of that target."""
+        if (
+            self.entry.data is not self._entry_data
+            or self.entry.options is not self._entry_options
+        ):
+            raise UpdateFailed("Entry changing")
+        data = dict(self._entry_data)
+        del data[CONF_PENDING_ASSIGNMENT]
+        self.hass.config_entries.async_update_entry(self.entry, data=data)
+        self._entry_data = self.entry.data
 
     @callback
     def _check_entity_labels(self) -> None:
@@ -406,24 +489,94 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Registration is independent of permission to send a verified command."""
         return self.bypass_blocked_reason is None and 1 <= zone <= self.capability.zones
 
+    @callback
+    def async_invalidate_metadata(self) -> None:
+        """Stop commands immediately, even if a Configure flow is abandoned."""
+        self._needs_rediscovery = True
+        self.async_set_update_error(
+            HomeAssistantError(translation_domain=DOMAIN, translation_key="unavailable")
+        )
+
+    def _check_command_entry(self) -> None:
+        """Check the entry that supplied this client's credentials and targets."""
+        if self.read_only:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="read_only"
+            )
+        if configured_partition(self.entry) != self.partition:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="rejected"
+            )
+        if (
+            self._closing
+            or self._needs_rediscovery
+            or not self.last_update_success
+            or self.entry.state is not ConfigEntryState.LOADED
+            or self.entry.runtime_data is not self
+            or self.entry.data is not self._entry_data
+            or self.entry.options is not self._entry_options
+            or blocked_reason(self.entry)
+        ):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="unavailable"
+            )
+
+    async def _async_check_target(self, partition: int) -> None:
+        """Recheck the live account under the transaction lock, without a PIN."""
+        self._check_command_entry()
+        # A cached account denial can expire. Keep local capability and
+        # transport restrictions, then require live permission before Open.
+        if self._control_blocked_reason(partition) not in (
+            None,
+            "partition_not_in_access_list",
+        ):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="rejected"
+            )
+        device_id = self.device.device_id
+        capability = await self.client.get_device_capability(device_id)
+        device, names = await async_get_bound_panel(
+            self.client, self.entry, verify=True
+        )
+        self._check_command_entry()
+        if (
+            device.device_type_id != self.device.device_type_id
+            or capability.device_type_id != device.device_type_id
+        ):
+            raise PanelIdentityError("Changed control identity")
+        if device.serial_no != self.device.serial_no:
+            # Refuse this action, but pin the first verified serial before
+            # rediscovery can encounter a replacement under the numeric ID.
+            async_bind_serial(self.hass, self.entry, device)
+            raise PanelIdentityError("Changed control identity")
+        if (
+            device.name != self.device.name
+            or names.partition_names != self.names.partition_names
+            or names.zone_names != self.names.zone_names
+        ):
+            raise PanelIdentityError("Changed control labels")
+        if device != self.device or capability != self.capability:
+            if device.partition_access != self.device.partition_access:
+                # Even a permitted command can discover a sibling's revocation.
+                self._refresh_access_at = monotonic()
+            self._set_scope(device, capability)
+            self.async_update_listeners()
+        if not self.can_control(partition):
+            # A verified denial is local to this target, not a lost session.
+            # Recheck on the next poll without blocking verified siblings.
+            self._refresh_access_at = monotonic()
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="rejected"
+            )
+
     @asynccontextmanager
-    async def _command(self, pin: str) -> AsyncIterator[None]:
+    async def _command(self, pin: str, partition: int) -> AsyncIterator[None]:
         """Translate failures without logging provider messages or retrying a write."""
         async with self._transaction:
-            if self.read_only:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="read_only"
-                )
-            if (
-                self._closing
-                or self._needs_rediscovery
-                or not self.last_update_success
-                or blocked_reason(self.entry)
-            ):
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="unavailable"
-                )
+            preparing = True
             try:
+                await self._async_check_target(partition)
+                preparing = False
                 yield
             except asyncio.CancelledError as err:
                 # A cancelled write may still have reached the panel.
@@ -450,7 +603,15 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="rejected"
                 ) from None
-            except CommandRejectedError:
+            except PanelIdentityError:
+                self.async_invalidate_metadata()
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="rejected"
+                ) from None
+            except CommandRejectedError as err:
+                if isinstance(err, PartitionStateRejectedError):
+                    # The SDK observed this row before rejecting the write.
+                    self._publish_partition(partition, err.status)
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="rejected"
                 ) from None
@@ -465,7 +626,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     self._needs_rediscovery = True
                     key = (
                         "cannot_connect"
-                        if isinstance(err, PanelOpenNotSentError)
+                        if preparing or isinstance(err, PanelOpenNotSentError)
                         else "unconfirmed"
                     )
                 error = HomeAssistantError(
@@ -489,7 +650,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="invalid_code"
             )
-        async with self._command(pin):
+        async with self._command(pin, number):
             if not self.can_control(number) or self.partition_status(number) is None:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="rejected"
@@ -505,19 +666,20 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             status = await self.client.set_partition_mode(
                 self.device, pin, partition=number, mode=mode, stay_id=stay_id
             )
-            parts = list(self.data.partitions)
-            parts[number - 1] = status
-            self._publish_observation(replace(self.data, partitions=tuple(parts)))
+            self._publish_partition(number, status)
+
+    @callback
+    def _publish_partition(self, number: int, status: PartitionStatus) -> None:
+        """Update only the partition verified by this transaction."""
+        parts = list(self.data.partitions)
+        parts[number - 1] = status
+        self._publish_observation(replace(self.data, partitions=tuple(parts)))
 
     async def async_set_bypass(self, number: int, bypass: bool) -> None:
         """Always let the SDK start a new verified transaction for a zone."""
         pin = self.entry.data[CONF_PANEL_CODE]
-        async with self._command(pin):
-            if (
-                configured_partition(self.entry) != self.partition
-                or not self.can_bypass(number)
-                or self.zone_status(number) is None
-            ):
+        async with self._command(pin, self.partition):
+            if not self.can_bypass(number) or self.zone_status(number) is None:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="rejected"
                 )
