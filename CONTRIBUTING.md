@@ -20,8 +20,16 @@ python -m pip check
 python -m ruff check .
 python -m ruff format --check .
 python -m mypy custom_components/fsk_armme
+python -m pylint --disable=all --enable=attribute-defined-outside-init custom_components/fsk_armme
 python -m pytest -q --cov=custom_components.fsk_armme --cov-report=term-missing
 ```
+
+Use the same 88-column Ruff formatting and import ordering as Home
+Assistant Core. The integration and `homeassistant` are first-party here.
+Run `python -m ruff check --select I --fix .` and `python -m ruff format .`
+to apply these conventions. The focused Pylint check catches attributes
+first assigned during async setup (W0201). Declare these on the class
+when they are only available after discovery.
 
 On Windows, create the environment with `py -3.14 -m venv .venv` and activate
 it with `.\.venv\Scripts\Activate.ps1` in PowerShell instead of the first two

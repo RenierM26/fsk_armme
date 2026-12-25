@@ -1,10 +1,9 @@
 """Check that the ArmME safety guards apply only to the intended changes."""
 
+from custom_components.fsk_armme.const import DOMAIN
 from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry as ir
-
-from custom_components.fsk_armme.const import DOMAIN
 
 from .conftest import USER
 from .test_monitoring import configure
@@ -14,12 +13,16 @@ async def test_stale_retry_aborts_without_reloading(hass, entry, panel):
     """A validation error must not let the old flow adopt newer options."""
     options = hass.config_entries.options
     old = await options.async_init(entry.entry_id)
-    retry = await options.async_configure(old["flow_id"], {"communicator_interval": "-1"})
+    retry = await options.async_configure(
+        old["flow_id"], {"communicator_interval": "-1"}
+    )
     assert "communicator_interval" in retry["errors"]
     await configure(hass, entry, read_only=True)
     before = panel.calls.copy()
     current = entry.runtime_data
-    result = await options.async_configure(old["flow_id"], {"communicator_interval": "60"})
+    result = await options.async_configure(
+        old["flow_id"], {"communicator_interval": "60"}
+    )
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "options_changed"
@@ -69,11 +72,15 @@ async def test_legacy_interval_is_not_a_higher_limit(hass, entry, panel):
     before = panel.calls.copy()
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)
-    result = await options.async_configure(form["flow_id"], {"update_interval": "90000"})
+    result = await options.async_configure(
+        form["flow_id"], {"update_interval": "90000"}
+    )
     assert result["errors"] == {"update_interval": "interval_too_short"}
     assert entry.options["update_interval"] == 172800
     assert panel.calls == before
-    result = await options.async_configure(form["flow_id"], {"update_interval": "86400"})
+    result = await options.async_configure(
+        form["flow_id"], {"update_interval": "86400"}
+    )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
     assert entry.runtime_data.update_interval.total_seconds() == 86400

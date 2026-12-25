@@ -1,15 +1,15 @@
 """Run real coordinator updates through the SDK and HA entity state machine."""
 
 import asyncio
-import json
 from collections import Counter
+import json
 from unittest.mock import Mock
 
-import pytest
-from homeassistant.helpers import entity_registry as er
 from pyfskelec import async_client
+import pytest
 
 from custom_components.fsk_armme.diagnostics import async_get_config_entry_diagnostics
+from homeassistant.helpers import entity_registry as er
 
 from .conftest import DISARMED
 
@@ -28,7 +28,9 @@ async def test_request_budget_and_notifications(hass, entry, panel, monkeypatch)
     panel.calls.clear()
     now += 30
     await coordinator.async_refresh()
-    assert panel.calls == Counter({"Open": 1, "Close": 1, "PartitionStatusAll": 1, "ZoneStatus": 1})
+    assert panel.calls == Counter(
+        {"Open": 1, "Close": 1, "PartitionStatusAll": 1, "ZoneStatus": 1}
+    )
     listener.assert_not_called()
     panel.zones[0]["IsActive"] = False
     now += 30
@@ -39,7 +41,13 @@ async def test_request_budget_and_notifications(hass, entry, panel, monkeypatch)
     now += 241
     await coordinator.async_refresh()
     assert panel.calls == Counter(
-        {"Open": 3, "Close": 3, "PartitionStatusAll": 3, "ZoneStatus": 3, "ComStatus": 1}
+        {
+            "Open": 3,
+            "Close": 3,
+            "PartitionStatusAll": 3,
+            "ZoneStatus": 3,
+            "ComStatus": 1,
+        }
     )
     listener.assert_called_once()
     remove()
@@ -53,7 +61,10 @@ async def test_optional_telemetry_failure_and_recovery(hass, entry, panel, monke
     await entry.runtime_data.async_refresh()
     assert hass.states.get(GARAGE).state == "armed_away"
     assert hass.states.get(VOLTAGE).state == "unavailable"
-    assert hass.states.get("sensor.test_panel_communication_module_version").state == "unavailable"
+    assert (
+        hass.states.get("sensor.test_panel_communication_module_version").state
+        == "unavailable"
+    )
     assert hass.states.get("sensor.test_panel_sim_1_signal").state in {"70", "70.0"}
     del panel.fail["ComStatus"]
     panel.com["SystemVoltage"] = "14.3v"
@@ -103,7 +114,9 @@ async def test_late_diagnostics(hass, entry, panel):
     registry = er.async_get(hass)
 
     def state(platform, suffix):
-        entity_id = registry.async_get_entity_id(platform, "fsk_armme", f"TEST-42-{suffix}")
+        entity_id = registry.async_get_entity_id(
+            platform, "fsk_armme", f"TEST-42-{suffix}"
+        )
         return hass.states.get(entity_id).state if entity_id else None
 
     assert state("binary_sensor", "zone-2-battery-low") is None

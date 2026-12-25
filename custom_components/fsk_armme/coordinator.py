@@ -1,12 +1,30 @@
 """One HTTPS polling and command lifecycle per ArmME config entry."""
 
 import asyncio
-import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
+import logging
 from typing import Literal
+
+from pyfskelec import (
+    ArmMEAuthError,
+    ArmMERequestError,
+    CommandRejectedError,
+    DeviceCapability,
+    DeviceSummary,
+    PanelOpenNotSentError,
+    PanelOpenRejectedError,
+    PanelSessionError,
+    PartitionStatus,
+    ZoneStatus,
+    bypass_blocked_reason as sdk_bypass_blocked_reason,
+    control_blocked_reason,
+    valid_panel_code,
+)
+from pyfskelec.async_client import AsyncArmMEClient, MonitoringSnapshot
+from pyfskelec.models import DeviceConfigNames
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
@@ -22,23 +40,6 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
     UpdateFailedUnreachable,
 )
-from pyfskelec import (
-    ArmMEAuthError,
-    ArmMERequestError,
-    CommandRejectedError,
-    DeviceCapability,
-    DeviceSummary,
-    PanelOpenNotSentError,
-    PanelOpenRejectedError,
-    PanelSessionError,
-    PartitionStatus,
-    ZoneStatus,
-    control_blocked_reason,
-    valid_panel_code,
-)
-from pyfskelec import bypass_blocked_reason as sdk_bypass_blocked_reason
-from pyfskelec.async_client import MonitoringSnapshot
-from pyfskelec.models import DeviceConfigNames
 
 from .api import (
     async_get_panel_names,
@@ -70,13 +71,16 @@ type Mode = Literal["stay", "away", "sleep", "disarm"]
 class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     """Share immutable snapshots; never retain a panel session ID."""
 
+    client: AsyncArmMEClient
     device: DeviceSummary
     names: DeviceConfigNames
     capability: DeviceCapability
 
     def __init__(self, hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
         """Reuse v1 option keys and the partition fallback used by older entries."""
-        seconds = entry.options.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL.total_seconds())
+        seconds = entry.options.get(
+            CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL.total_seconds()
+        )
         super().__init__(
             hass,
             _LOGGER,
@@ -89,7 +93,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         )
         self.entry = entry
         if (partition := configured_partition(entry)) is None:
-            raise ConfigEntryError(translation_domain=DOMAIN, translation_key="invalid_partition")
+            raise ConfigEntryError(
+                translation_domain=DOMAIN, translation_key="invalid_partition"
+            )
         self.partition = partition
         self._read_only = entry.options.get(CONF_READ_ONLY, False) is not False
         self.communicator_seconds = int(
@@ -104,7 +110,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self._closing = False
         self._entity_labels: tuple[object, ...] | None = None
         self._last_published: (
-            tuple[bool, MonitoringSnapshot | None, dict[int, tuple[ZoneStatus, ...]]] | None
+            tuple[bool, MonitoringSnapshot | None, dict[int, tuple[ZoneStatus, ...]]]
+            | None
         ) = None
 
     @callback
@@ -122,7 +129,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         data = self.entry.data
         options = self.entry.options
         if not valid_panel_code(data[CONF_PANEL_CODE]):
-            raise ConfigEntryAuthFailed(translation_domain=DOMAIN, translation_key="invalid_code")
+            raise ConfigEntryAuthFailed(
+                translation_domain=DOMAIN, translation_key="invalid_code"
+            )
         client = create_client(
             self.hass,
             communicator_seconds=self.communicator_seconds,
@@ -132,19 +141,27 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
             device = await client.get_device_by_id(int(data[CONF_DEVICE_ID]))
             if device is None or not matches_entry(device, data):
-                raise ConfigEntryError(translation_domain=DOMAIN, translation_key="device_missing")
+                raise ConfigEntryError(
+                    translation_domain=DOMAIN, translation_key="device_missing"
+                )
             names = await async_get_panel_names(client, device.device_id)
             capability = await client.get_device_capability(device.device_id)
         except ArmMEAuthError:
-            raise ConfigEntryAuthFailed(translation_domain=DOMAIN, translation_key="auth") from None
+            raise ConfigEntryAuthFailed(
+                translation_domain=DOMAIN, translation_key="auth"
+            ) from None
         except ArmMERequestError:
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key="cannot_connect"
             ) from None
         if capability.device_type_id != device.device_type_id:
-            raise UpdateFailed(translation_domain=DOMAIN, translation_key="bad_capability")
+            raise UpdateFailed(
+                translation_domain=DOMAIN, translation_key="bad_capability"
+            )
         if capability.partitions and self.partition > capability.partitions:
-            raise ConfigEntryError(translation_domain=DOMAIN, translation_key="invalid_partition")
+            raise ConfigEntryError(
+                translation_domain=DOMAIN, translation_key="invalid_partition"
+            )
 
         # A reload or credential change can start while reconnecting. Do not
         # combine the old login with a replacement PIN or changed targets.
@@ -216,7 +233,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             if self._closing:
                 raise UpdateFailed("Entry unloading")
             if reason := blocked_reason(self.entry):
-                raise UpdateFailedUnreachable(translation_domain=DOMAIN, translation_key=reason)
+                raise UpdateFailedUnreachable(
+                    translation_domain=DOMAIN, translation_key=reason
+                )
             if self._needs_rediscovery:
                 # An uncertain session or refused Open is blocked above.
                 # Recheck identity and access before resuming normal polling.
@@ -233,7 +252,11 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                         observed = await self.client.read_snapshot(
                             self.device, pin, partition=number
                         )
-                    except PanelSessionError, PanelOpenRejectedError, PanelOpenNotSentError:
+                    except (
+                        PanelSessionError,
+                        PanelOpenRejectedError,
+                        PanelOpenNotSentError,
+                    ):
                         raise
                     except ArmMERequestError:
                         # A non-transport failure (e.g. HTTP 503 during
@@ -245,7 +268,10 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     if (
                         self._closing
                         or self.entry.state
-                        not in (ConfigEntryState.LOADED, ConfigEntryState.SETUP_IN_PROGRESS)
+                        not in (
+                            ConfigEntryState.LOADED,
+                            ConfigEntryState.SETUP_IN_PROGRESS,
+                        )
                         or pin != self.entry.data[CONF_PANEL_CODE]
                     ):
                         raise UpdateFailed("Entry changing")
@@ -261,7 +287,6 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 )
                 self.extra_zones = extra
                 self._check_entity_labels()
-                return primary
             except asyncio.CancelledError as err:
                 self._record_cancellation(pin, err)
                 raise
@@ -282,7 +307,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     defer_session(self.hass, self.entry)
                     key = "session"
                 if self.entry.state is ConfigEntryState.SETUP_IN_PROGRESS:
-                    raise ConfigEntryError(translation_domain=DOMAIN, translation_key=key) from None
+                    raise ConfigEntryError(
+                        translation_domain=DOMAIN, translation_key=key
+                    ) from None
                 raise UpdateFailedUnreachable(
                     translation_domain=DOMAIN, translation_key=key
                 ) from None
@@ -293,6 +320,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise UpdateFailed(
                     translation_domain=DOMAIN, translation_key="cannot_connect"
                 ) from None
+            else:
+                return primary
 
     @callback
     def _check_entity_labels(self) -> None:
@@ -323,21 +352,32 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     def partition_status(self, number: int) -> PartitionStatus | None:
         """Never substitute the first partition for a missing row."""
         return (
-            self.data.partitions[number - 1] if 1 <= number <= len(self.data.partitions) else None
+            self.data.partitions[number - 1]
+            if 1 <= number <= len(self.data.partitions)
+            else None
         )
 
-    def zone_status(self, number: int, partition: int | None = None) -> ZoneStatus | None:
+    def zone_status(
+        self, number: int, partition: int | None = None
+    ) -> ZoneStatus | None:
         """Never substitute the primary row for an unavailable extra partition."""
         if partition is None:
             rows = self.data.zones if self.data.partition_available else ()
         else:
-            rows = self.extra_zones.get(partition, ()) if self.partition_status(partition) else ()
+            rows = (
+                self.extra_zones.get(partition, ())
+                if self.partition_status(partition)
+                else ()
+            )
         return rows[number - 1] if 1 <= number <= len(rows) else None
 
     @property
     def read_only(self) -> bool:
         """Close the write gate as soon as the option is saved, including during reload."""
-        return self._read_only or self.entry.options.get(CONF_READ_ONLY, False) is not False
+        return (
+            self._read_only
+            or self.entry.options.get(CONF_READ_ONLY, False) is not False
+        )
 
     def can_control(self, partition: int) -> bool:
         """Only advertise writes on an explicitly supported HTTPS target."""
@@ -371,14 +411,18 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Translate failures without logging provider messages or retrying a write."""
         async with self._transaction:
             if self.read_only:
-                raise ServiceValidationError(translation_domain=DOMAIN, translation_key="read_only")
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="read_only"
+                )
             if (
                 self._closing
                 or self._needs_rediscovery
                 or not self.last_update_success
                 or blocked_reason(self.entry)
             ):
-                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="unavailable")
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="unavailable"
+                )
             try:
                 yield
             except asyncio.CancelledError as err:
@@ -391,7 +435,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise
             except ArmMEAuthError:
                 self.entry.async_start_reauth(self.hass)
-                error = HomeAssistantError(translation_domain=DOMAIN, translation_key="auth")
+                error = HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="auth"
+                )
                 self.async_set_update_error(error)
                 raise error from None
             except PanelOpenRejectedError:
@@ -422,7 +468,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                         if isinstance(err, PanelOpenNotSentError)
                         else "unconfirmed"
                     )
-                error = HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
+                error = HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key=key
+                )
                 self.async_set_update_error(error)
                 raise error from None
 
@@ -438,10 +486,14 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Use the SDK's post-command observation, not an optimistic state."""
         pin = self.entry.data[CONF_PANEL_CODE] if code is None else code
         if not valid_panel_code(pin):
-            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="invalid_code")
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="invalid_code"
+            )
         async with self._command(pin):
             if not self.can_control(number) or self.partition_status(number) is None:
-                raise ServiceValidationError(translation_domain=DOMAIN, translation_key="rejected")
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="rejected"
+                )
             if mode == "stay" and (
                 type(stay_id) is not int
                 or not self.capability.stay_arm
@@ -466,7 +518,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 or not self.can_bypass(number)
                 or self.zone_status(number) is None
             ):
-                raise ServiceValidationError(translation_domain=DOMAIN, translation_key="rejected")
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="rejected"
+                )
             status = await self.client.set_zone_bypass_verified(
                 self.device,
                 pin,

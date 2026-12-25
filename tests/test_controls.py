@@ -3,7 +3,10 @@
 import asyncio
 
 import pytest
-from homeassistant.components.alarm_control_panel import AlarmControlPanelEntityFeature as Feature
+
+from homeassistant.components.alarm_control_panel import (
+    AlarmControlPanelEntityFeature as Feature,
+)
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 GARAGE = "alarm_control_panel.test_panel_garage"
@@ -13,7 +16,10 @@ BYPASS = "switch.test_panel_front_door_bypass"
 
 async def command(hass, entity_id, service, **kwargs):
     await hass.services.async_call(
-        entity_id.split(".")[0], service, {"entity_id": entity_id, **kwargs}, blocking=True
+        entity_id.split(".")[0],
+        service,
+        {"entity_id": entity_id, **kwargs},
+        blocking=True,
     )
     await hass.async_block_till_done()
 
@@ -41,7 +47,9 @@ async def test_verified_modes(hass, entry, panel, service, endpoint, state):
     await command(hass, GARAGE, "alarm_disarm")
     assert hass.states.get(GARAGE).state == "disarmed"
     assert panel.calls["Disarm"] == 1
-    assert next(p for name, p in panel.posts if name == "Disarm")["PanelCode"] == "001234"
+    assert (
+        next(p for name, p in panel.posts if name == "Disarm")["PanelCode"] == "001234"
+    )
 
 
 async def test_verified_zone(hass, entry, panel):
@@ -60,7 +68,9 @@ async def test_verified_zone(hass, entry, panel):
     ("target", "service", "endpoint"),
     [(GARAGE, "alarm_arm_away", "AwayArm"), (BYPASS, "turn_on", "ZoneBypass")],
 )
-async def test_ambiguous_write_never_replayed(hass, entry, panel, target, service, endpoint):
+async def test_ambiguous_write_never_replayed(
+    hass, entry, panel, target, service, endpoint
+):
     panel.fail[endpoint] = (503, {"Message": "private-response"})
     with pytest.raises(HomeAssistantError) as exc:
         await command(hass, target, service)
@@ -97,7 +107,10 @@ async def test_support_and_access(hass, entry, panel):
         == Feature.ARM_HOME | Feature.ARM_AWAY
     )
     assert hass.states.get(GARAGE).attributes["supported_features"] == 0
-    assert hass.states.get(BYPASS) is None or hass.states.get(BYPASS).state == "unavailable"
+    assert (
+        hass.states.get(BYPASS) is None
+        or hass.states.get(BYPASS).state == "unavailable"
+    )
     with pytest.raises(ServiceValidationError):
         await entry.runtime_data.async_set_mode(2, "disarm", None)
     assert panel.calls["Disarm"] == 0
@@ -111,7 +124,9 @@ async def test_transaction_drains_before_reload(hass, entry, panel):
         task = asyncio.create_task(coordinator.async_set_mode(2, "away", None))
         await panel.started.wait()
         assert hass.states.get(GARAGE).state == "disarmed"
-        reload_entry = asyncio.create_task(hass.config_entries.async_reload(entry.entry_id))
+        reload_entry = asyncio.create_task(
+            hass.config_entries.async_reload(entry.entry_id)
+        )
         await asyncio.sleep(0)
         assert not reload_entry.done()
         panel.resume.set()

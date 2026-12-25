@@ -1,7 +1,7 @@
 """Check the user-facing manifest, release requirement and translations."""
 
-import json
 from importlib.metadata import version
+import json
 from pathlib import Path
 
 from packaging.requirements import Requirement

@@ -4,6 +4,7 @@ import asyncio
 import json
 
 import pytest
+
 from homeassistant.data_entry_flow import FlowResultType
 
 from .test_connectivity import fail_connections
@@ -13,7 +14,9 @@ from .test_partition_options import fields
 
 @pytest.mark.parametrize("missed_poll", [False, True])
 @pytest.mark.parametrize("selection", [{"partition": "1"}, {"extra_partitions": ["1"]}])
-async def test_fresh_choices_on_save(hass, entry, panel, monkeypatch, missed_poll, selection):
+async def test_fresh_choices_on_save(
+    hass, entry, panel, monkeypatch, missed_poll, selection
+):
     """Check current properties even when the last poll did not update names."""
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)
@@ -32,7 +35,10 @@ async def test_fresh_choices_on_save(hass, entry, panel, monkeypatch, missed_pol
     assert panel.calls["GetDeviceProperties"] == 1
     assert panel.calls["Open"] == panel.calls["Close"] == 0
     for key in ("partition", "extra_partitions"):
-        assert fields(result)[key]["selector"]["select"]["options"][0]["label"] == "1 — Studio"
+        assert (
+            fields(result)[key]["selector"]["select"]["options"][0]["label"]
+            == "1 — Studio"
+        )
     assert fields(result)["partition"]["default"] == "2"
     assert fields(result)["extra_partitions"]["default"] == []
 
@@ -41,7 +47,9 @@ async def test_fresh_choices_on_save(hass, entry, panel, monkeypatch, missed_pol
     assert confirmed["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
     assert entry.runtime_data.partition == int(selection.get("partition", 2))
-    assert entry.runtime_data.extra_partitions == ((1,) if "extra_partitions" in selection else ())
+    assert entry.runtime_data.extra_partitions == (
+        (1,) if "extra_partitions" in selection else ()
+    )
     assert panel.calls["GetDeviceProperties"] == 3  # Two checks, one normal setup.
 
 
@@ -52,7 +60,10 @@ async def test_fresh_choices_on_save(hass, entry, panel, monkeypatch, missed_pol
         (401, {}),
         (200, {"DeviceId": 43}),
         (200, {"DeviceId": 42, "SerialNo": "different"}),
-        (200, {"DeviceId": 42, "DeviceConfig": json.dumps({"PartitionNames": ["wrong"]})}),
+        (
+            200,
+            {"DeviceId": 42, "DeviceConfig": json.dumps({"PartitionNames": ["wrong"]})},
+        ),
     ],
 )
 async def test_unverified_target_is_not_saved(hass, entry, panel, failure):
@@ -71,7 +82,9 @@ async def test_unverified_target_is_not_saved(hass, entry, panel, failure):
     options.async_abort(form["flow_id"])
 
 
-@pytest.mark.parametrize("changes", [{"read_only": True}, {"communicator_interval": "60"}])
+@pytest.mark.parametrize(
+    "changes", [{"read_only": True}, {"communicator_interval": "60"}]
+)
 async def test_non_target_edit_works_offline(hass, entry, panel, changes):
     """A failed connection must not prevent saving local options."""
     options = hass.config_entries.options
@@ -98,7 +111,9 @@ async def test_settings_change_during_name_lookup(hass, entry, panel):
     panel.pause = "GetDeviceProperties"
     panel.calls.clear()
     async with asyncio.timeout(8):
-        pending = asyncio.create_task(options.async_configure(form["flow_id"], {"partition": "1"}))
+        pending = asyncio.create_task(
+            options.async_configure(form["flow_id"], {"partition": "1"})
+        )
         try:
             await panel.started.wait()
             hass.config_entries.async_update_entry(
@@ -108,7 +123,9 @@ async def test_settings_change_during_name_lookup(hass, entry, panel):
             panel.resume.set()
         result = await pending
     await hass.async_block_till_done()
-    assert result["type"] is FlowResultType.ABORT and result["reason"] == "options_changed"
+    assert (
+        result["type"] is FlowResultType.ABORT and result["reason"] == "options_changed"
+    )
     assert entry.options["read_only"] and entry.options["partition"] == 2
     assert not panel.calls["Open"]
 

@@ -4,12 +4,16 @@ import asyncio
 from datetime import UTC, datetime
 
 import pytest
-from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER, ConfigEntryState
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.update_coordinator import UpdateFailedUnreachable
 
 from custom_components.fsk_armme import session_recovery
 from custom_components.fsk_armme.const import CONF_SESSION_UNCONFIRMED, DOMAIN
+from homeassistant.config_entries import (
+    SOURCE_RECONFIGURE,
+    SOURCE_USER,
+    ConfigEntryState,
+)
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.update_coordinator import UpdateFailedUnreachable
 
 from .conftest import PANEL, USER
 
@@ -20,15 +24,18 @@ class RecoveryClock:
     """Drive only the integration's recovery timers, not Core polling or SDK clocks."""
 
     def __init__(self):
+        """Start the test clock with no scheduled jobs."""
         self.now = 1800000000
         self.timers = {}
 
     def schedule(self, hass, delay, job):
+        """Record the job and its simulated deadline."""
         assert job.cancel_on_shutdown
         self.timers[job] = self.now + delay
         return lambda: self.timers.pop(job, None)
 
     async def advance(self, hass, seconds):
+        """Advance simulated time and run due callbacks."""
         self.now += seconds
         for job, due in list(self.timers.items()):
             if due <= self.now:
@@ -54,11 +61,15 @@ async def confirm_after_review(hass, entry, panel):
     )
     assert form["step_id"] == "reconfigure"
     credentials = {"password": USER["password"], "panel_code": PANEL["panel_code"]}
-    result = await flow.async_configure(form["flow_id"], dict(credentials, session_ended=False))
+    result = await flow.async_configure(
+        form["flow_id"], dict(credentials, session_ended=False)
+    )
     assert result["errors"] == {"session_ended": "confirmation_required"}
     assert entry.data[CONF_SESSION_UNCONFIRMED]
     assert panel.calls == before
-    result = await flow.async_configure(form["flow_id"], dict(credentials, session_ended=True))
+    result = await flow.async_configure(
+        form["flow_id"], dict(credentials, session_ended=True)
+    )
     assert result["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
 
@@ -131,7 +142,9 @@ async def test_guard_survives_reload_no_replay(hass, entry, panel, clock, comman
     await confirm_after_review(hass, entry, panel)
     assert entry.state is ConfigEntryState.LOADED
     assert entry.runtime_data.last_update_success
-    assert hass.states.get(GARAGE).state == ("disarmed" if command == "arm" else "armed_away")
+    assert hass.states.get(GARAGE).state == (
+        "disarmed" if command == "arm" else "armed_away"
+    )
     assert not clock.timers
     assert panel.calls["Open"] == panel.calls["Close"] == 3
     assert panel.calls["AwayArm"] == int(command == "arm")
@@ -216,7 +229,9 @@ async def test_legacy_guard_survives_unload_and_setup(hass, entry, panel, clock)
     assert panel.calls["Open"] == 2
 
 
-async def test_old_manual_form_cannot_clear_escalated_failure(hass, entry, panel, clock):
+async def test_old_manual_form_cannot_clear_escalated_failure(
+    hass, entry, panel, clock
+):
     panel.fail["Close"] = (503, {})
     await entry.runtime_data.async_refresh()
     flow = hass.config_entries.flow
@@ -277,7 +292,9 @@ async def test_real_ha_timer_only_surfaces_setup_error(hass, entry, panel, monke
     assert not any(panel.calls[name] for name in ("AwayArm", "Disarm", "ZoneBypass"))
 
 
-async def test_options_reload_during_failed_close_recovers_once(hass, entry, panel, clock):
+async def test_options_reload_during_failed_close_recovers_once(
+    hass, entry, panel, clock
+):
     """The drained transaction's guard must block the replacement setup."""
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)
@@ -292,9 +309,13 @@ async def test_options_reload_during_failed_close_recovers_once(hass, entry, pan
     remove = entry.async_on_state_change(on_state_change)
     try:
         async with asyncio.timeout(8):
-            command = asyncio.create_task(entry.runtime_data.async_set_mode(2, "away", None))
+            command = asyncio.create_task(
+                entry.runtime_data.async_set_mode(2, "away", None)
+            )
             await panel.started.wait()
-            await options.async_configure(form["flow_id"], {"partition": 1, "update_interval": 30})
+            await options.async_configure(
+                form["flow_id"], {"partition": 1, "update_interval": 30}
+            )
             await unloading.wait()
             panel.resume.set()
             with pytest.raises(HomeAssistantError) as exc:
@@ -318,7 +339,9 @@ async def test_options_reload_during_failed_close_recovers_once(hass, entry, pan
     assert not clock.timers
 
 
-async def test_unload_cancels_timer_and_preserves_other_listeners(hass, entry, panel, clock):
+async def test_unload_cancels_timer_and_preserves_other_listeners(
+    hass, entry, panel, clock
+):
     panel.fail["Open"] = (503, {})
     await entry.runtime_data.async_refresh()
     assert len(clock.timers) == 1
@@ -340,7 +363,9 @@ async def test_disabled_entry_stays_offline(hass, entry, panel, clock):
     panel.fail["Open"] = (503, {})
     await entry.runtime_data.async_refresh()
     panel.fail.clear()
-    await hass.config_entries.async_set_disabled_by(entry.entry_id, ConfigEntryDisabler.USER)
+    await hass.config_entries.async_set_disabled_by(
+        entry.entry_id, ConfigEntryDisabler.USER
+    )
     await hass.async_block_till_done()
     assert entry.disabled_by is ConfigEntryDisabler.USER
     await clock.advance(hass, 3600)

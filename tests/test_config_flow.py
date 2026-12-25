@@ -2,7 +2,10 @@
 
 from datetime import timedelta
 
+from pyfskelec import async_client
 import pytest
+
+from custom_components.fsk_armme.const import DOMAIN
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
@@ -11,9 +14,6 @@ from homeassistant.config_entries import (
 )
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
-from pyfskelec import async_client
-
-from custom_components.fsk_armme.const import DOMAIN
 
 from .conftest import DEVICE, PANEL, USER
 
@@ -24,7 +24,9 @@ async def user_flow(hass):
     )
 
 
-@pytest.mark.parametrize(("status", "error"), [(401, "invalid_auth"), (502, "cannot_connect")])
+@pytest.mark.parametrize(
+    ("status", "error"), [(401, "invalid_auth"), (502, "cannot_connect")]
+)
 async def test_discovery_error(hass, panel, status, error):
     panel.fail["Token"] = (status, {"Message": "private"})
     result = await user_flow(hass)
@@ -33,7 +35,9 @@ async def test_discovery_error(hass, panel, status, error):
     assert USER["password"] not in repr(result["data_schema"])
 
 
-@pytest.mark.parametrize("changed", [{"Enabled": False}, {"IsRest": False}, {"DeviceTypeId": 0}])
+@pytest.mark.parametrize(
+    "changed", [{"Enabled": False}, {"IsRest": False}, {"DeviceTypeId": 0}]
+)
 async def test_no_eligible_devices(hass, panel, changed):
     panel.devices = [dict(DEVICE, **changed)]
     result = await user_flow(hass)
@@ -91,7 +95,9 @@ async def test_options_reload_once(hass, entry, panel):
         (SOURCE_RECONFIGURE, "reconfigure", "reconfigure_successful"),
     ],
 )
-async def test_credentials_require_same_device(hass, entry, panel, source, step, reason):
+async def test_credentials_require_same_device(
+    hass, entry, panel, source, step, reason
+):
     flow = hass.config_entries.flow
     result = await flow.async_init(
         DOMAIN,
@@ -102,7 +108,9 @@ async def test_credentials_require_same_device(hass, entry, panel, source, step,
     assert "001234" not in repr(result["data_schema"])
     assert USER["password"] not in repr(result["data_schema"])
     credentials = {"password": "new-example", "panel_code": "0089"}
-    result = await flow.async_configure(result["flow_id"], dict(credentials, panel_code="xxx"))
+    result = await flow.async_configure(
+        result["flow_id"], dict(credentials, panel_code="xxx")
+    )
     assert result["errors"] == {"panel_code": "invalid_code"}
     panel.fail["Token"] = (401, {})
     result = await flow.async_configure(result["flow_id"], credentials)
@@ -138,7 +146,12 @@ async def test_discovery_changes_before_setup(hass, panel):
     ("endpoint", "status", "body", "state"),
     [
         ("GetDeviceProperties", 503, {}, ConfigEntryState.SETUP_RETRY),
-        ("GetDeviceCapability", 200, {"DeviceTypeId": 123}, ConfigEntryState.SETUP_RETRY),
+        (
+            "GetDeviceCapability",
+            200,
+            {"DeviceTypeId": 123},
+            ConfigEntryState.SETUP_RETRY,
+        ),
         ("Open", 200, {"Succeeded": False}, ConfigEntryState.SETUP_ERROR),
         ("Close", 503, {}, ConfigEntryState.SETUP_ERROR),
         ("Open", 401, {}, ConfigEntryState.SETUP_ERROR),

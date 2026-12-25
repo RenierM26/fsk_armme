@@ -1,10 +1,10 @@
 """Bypass entity registration must not depend on permission to write."""
 
 import pytest
-from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import entity_registry as er
 
 from custom_components.fsk_armme.diagnostics import async_get_config_entry_diagnostics
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 
 
 def _switches(hass, entry):
@@ -57,7 +57,9 @@ async def test_all_64_zones_discovered_and_addressed(hass, entry, panel):
     panel.capability.update(Zones=64, Partitions=8, ZoneBypass=1, ZoneStatus=1)
     panel.zones = []
     assert await hass.config_entries.async_reload(entry.entry_id)
-    panel.zones = [{"ZoneId": n, "IsActive": False, "Bypassed": n == 1} for n in range(1, 65)]
+    panel.zones = [
+        {"ZoneId": n, "IsActive": False, "Bypassed": n == 1} for n in range(1, 65)
+    ]
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     ids = _switches(hass, entry)
@@ -65,7 +67,9 @@ async def test_all_64_zones_discovered_and_addressed(hass, entry, panel):
     assert hass.states.get(ids["TEST-42-zone-1-bypass"]).state == "on"
     target = ids["TEST-42-zone-64-bypass"]
     assert hass.states.get(target).state == "off"
-    await hass.services.async_call("switch", "turn_on", {"entity_id": target}, blocking=True)
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": target}, blocking=True
+    )
     assert hass.states.get(target).state == "on"
     assert [
         (payload["Partition"], payload["ZoneId"])
@@ -106,7 +110,9 @@ async def test_panel_wide_bypass(hass, entry, panel):
         StayArms=1,
         SleepArm=False,
     )
-    panel.zones = [{"ZoneId": n, "IsActive": False, "Bypassed": n == 1} for n in range(1, 65)]
+    panel.zones = [
+        {"ZoneId": n, "IsActive": False, "Bypassed": n == 1} for n in range(1, 65)
+    ]
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     ids = _switches(hass, entry)
@@ -122,7 +128,9 @@ async def test_panel_wide_bypass(hass, entry, panel):
     assert panel.calls["ZoneBypass"] == 0
     target = ids["TEST-42-zone-64-bypass"]
     for service, state in [("turn_on", "on"), ("turn_off", "off")]:
-        await hass.services.async_call("switch", service, {"entity_id": target}, blocking=True)
+        await hass.services.async_call(
+            "switch", service, {"entity_id": target}, blocking=True
+        )
         assert hass.states.get(target).state == state
     assert [
         (payload["Partition"], payload["ZoneId"], payload["State"])
@@ -152,7 +160,9 @@ async def test_panel_wide_bypass(hass, entry, panel):
         ({"PartitionAccess": [{"Partition": 1}]}, {}, "partition_not_in_access_list"),
     ],
 )
-async def test_bypass_partition_blocker(hass, entry, panel, device_changes, cap_changes, reason):
+async def test_bypass_partition_blocker(
+    hass, entry, panel, device_changes, cap_changes, reason
+):
     """Report the specific prerequisite, never an account's raw access list."""
     panel.devices[0].update(PartitionAccess=[{"Partition": -1, "Role": 1}])
     panel.devices[0].update(device_changes)

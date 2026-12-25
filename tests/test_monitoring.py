@@ -3,14 +3,14 @@
 import asyncio
 
 import probatio
-import pytest
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.service import async_get_all_descriptions
 from pyfskelec import async_client
+import pytest
 
 from custom_components.fsk_armme.const import DOMAIN
 from custom_components.fsk_armme.diagnostics import async_get_config_entry_diagnostics
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.service import async_get_all_descriptions
 
 from .conftest import Panel
 from .test_controls import BYPASS, GARAGE, command
@@ -34,7 +34,9 @@ def reports(monkeypatch):
         if "/StayArm/" in request.path or request.path.endswith("/StayArm"):
             data = await request.json()
             if data["StayId"] == 2:
-                self.partitions[data["Partition"] - 1].update(StayArmed1=False, StayArmed2=True)
+                self.partitions[data["Partition"] - 1].update(
+                    StayArmed1=False, StayArmed2=True
+                )
         return response
 
     monkeypatch.setattr(Panel, "respond", respond)
@@ -52,12 +54,17 @@ async def configure(hass, entry, **changes):
 
 
 def sensor(hass, suffix):
-    return er.async_get(hass).async_get_entity_id("binary_sensor", DOMAIN, "TEST-42-" + suffix)
+    return er.async_get(hass).async_get_entity_id(
+        "binary_sensor", DOMAIN, "TEST-42-" + suffix
+    )
 
 
 async def stay(hass, profile):
     await hass.services.async_call(
-        DOMAIN, "arm_stay_profile", {"entity_id": GARAGE, "profile": profile}, blocking=True
+        DOMAIN,
+        "arm_stay_profile",
+        {"entity_id": GARAGE, "profile": profile},
+        blocking=True,
     )
     await hass.async_block_till_done()
 
@@ -83,9 +90,9 @@ async def test_stay_action(reports, hass, entry, panel):
     await stay(hass, 2)
     assert hass.states.get(GARAGE).state == "armed_home"
     assert hass.states.get(GARAGE).attributes["active_stay_profiles"] == [2]
-    assert [(p["Partition"], p["StayId"]) for name, p in panel.posts if name == "StayArm"] == [
-        (2, 2)
-    ]
+    assert [
+        (p["Partition"], p["StayId"]) for name, p in panel.posts if name == "StayArm"
+    ] == [(2, 2)]
     await stay(hass, 2)
     with pytest.raises(ServiceValidationError):
         await stay(hass, 1)
@@ -126,7 +133,9 @@ async def test_queued_control_during_lockdown(hass, entry, panel):
         await panel.started.wait()
         pending = asyncio.create_task(entry.runtime_data.async_set_bypass(1, True))
         await asyncio.sleep(0)
-        hass.config_entries.async_update_entry(entry, options={**entry.options, "read_only": True})
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, "read_only": True}
+        )
         panel.resume.set()
         await poll
         with pytest.raises(ServiceValidationError):
@@ -160,7 +169,9 @@ async def test_extra_scopes(reports, hass, entry, panel):
     assert [p["Partition"] for name, p in panel.posts if name == "ZoneBypass"] == [2]
     await configure(hass, entry, extra_partitions=[])
     assert sensor(hass, "zone-1") == old
-    assert hass.states.get(other) is None or hass.states.get(other).state == "unavailable"
+    assert (
+        hass.states.get(other) is None or hass.states.get(other).state == "unavailable"
+    )
     assert not entry.runtime_data.extra_partitions
 
 
@@ -262,7 +273,10 @@ async def test_optional_sensors(hass, entry, panel):
     }
     for suffix in expected:
         entity_id = sensor(hass, suffix)
-        assert registry.async_get(entity_id).disabled_by is er.RegistryEntryDisabler.INTEGRATION
+        assert (
+            registry.async_get(entity_id).disabled_by
+            is er.RegistryEntryDisabler.INTEGRATION
+        )
         registry.async_update_entity(entity_id, disabled_by=None)
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
@@ -272,7 +286,11 @@ async def test_optional_sensors(hass, entry, panel):
     panel.zones[0].pop("SupervisionFault")
     panel.partitions[1].pop("BurglarAlarmed")
     await entry.runtime_data.async_refresh()
-    for suffix in ("zone-1-supervision-fault", "partition-2-burglar-alarmed", "com-inputs-2"):
+    for suffix in (
+        "zone-1-supervision-fault",
+        "partition-2-burglar-alarmed",
+        "com-inputs-2",
+    ):
         assert hass.states.get(sensor(hass, suffix)).state == "unavailable"
     assert hass.states.get(GARAGE).state == "triggered"
     panel.fail["ComStatus"] = (503, {})

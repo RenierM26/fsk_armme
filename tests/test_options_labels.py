@@ -3,6 +3,7 @@
 import json
 
 import pytest
+
 from homeassistant.data_entry_flow import FlowResultType
 
 from .test_partition_options import fields
@@ -34,10 +35,15 @@ async def test_selected_label_changed(hass, entry, panel, monkeypatch, selection
     """A selected label must still match, even on a retry after a validation error."""
     options = hass.config_entries.options
     form = await options.async_init(entry.entry_id)
-    retry = await options.async_configure(form["flow_id"], {"communicator_interval": "-1"})
+    retry = await options.async_configure(
+        form["flow_id"], {"communicator_interval": "-1"}
+    )
     assert "communicator_interval" in retry["errors"]
     for key in ("partition", "extra_partitions"):
-        assert fields(retry)[key]["selector"]["select"]["options"][0]["label"] == "1 — House"
+        assert (
+            fields(retry)[key]["selector"]["select"]["options"][0]["label"]
+            == "1 — House"
+        )
 
     rename_first(panel)
     await reconnect(hass, entry, monkeypatch)
@@ -90,10 +96,14 @@ async def test_retry_uses_redisplayed_labels(hass, entry, panel, monkeypatch):
     form = await options.async_init(entry.entry_id)
     rename_first(panel)
     await reconnect(hass, entry, monkeypatch)
-    retry = await options.async_configure(form["flow_id"], {"communicator_interval": "-1"})
+    retry = await options.async_configure(
+        form["flow_id"], {"communicator_interval": "-1"}
+    )
     choice = fields(retry)["partition"]["selector"]["select"]["options"][0]
     assert choice == {"value": "1", "label": "1 — Studio"}
-    result = await options.async_configure(retry["flow_id"], {"partition": choice["value"]})
+    result = await options.async_configure(
+        retry["flow_id"], {"partition": choice["value"]}
+    )
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.runtime_data.partition == 1

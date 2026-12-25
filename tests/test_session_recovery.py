@@ -3,11 +3,11 @@
 import asyncio
 
 import pytest
+
+from custom_components.fsk_armme.const import DOMAIN
 from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
-
-from custom_components.fsk_armme.const import DOMAIN
 
 
 @pytest.mark.parametrize("stage", ["Open", "Close"])
@@ -60,7 +60,9 @@ async def test_cancelled_transaction_cannot_clear_failed_cleanup(
     coordinator = entry.runtime_data
     async with asyncio.timeout(8):
         task = asyncio.create_task(
-            coordinator.async_set_mode(2, "away", None) if command else coordinator.async_refresh()
+            coordinator.async_set_mode(2, "away", None)
+            if command
+            else coordinator.async_refresh()
         )
         await panel.started.wait()
         task.cancel()

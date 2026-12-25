@@ -1,8 +1,10 @@
 """ArmME communicator diagnostics and per-poll SIM signal readings."""
 
-import math
 from collections.abc import Callable
 from dataclasses import dataclass
+import math
+
+from pyfskelec.async_client import MonitoringSnapshot
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -13,7 +15,6 @@ from homeassistant.components.sensor import (
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfElectricPotential
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from pyfskelec.async_client import MonitoringSnapshot
 
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .entity import ArmmeEntity
@@ -56,7 +57,9 @@ SENSORS = (
     ArmmeSensorDescription(
         key="com_version",
         translation_key="com_version",
-        value=lambda data: data.communicator.version_number if data.communicator else None,
+        value=lambda data: (
+            data.communicator.version_number if data.communicator else None
+        ),
     ),
     ArmmeSensorDescription(
         key="signal_sim1",
@@ -76,10 +79,14 @@ SENSORS = (
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ArmmeConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Retain all four v1 diagnostic IDs even if a value is temporarily absent."""
-    async_add_entities(ArmmeSensor(entry.runtime_data, description) for description in SENSORS)
+    async_add_entities(
+        ArmmeSensor(entry.runtime_data, description) for description in SENSORS
+    )
 
 
 class ArmmeSensor(ArmmeEntity, SensorEntity):
@@ -88,15 +95,20 @@ class ArmmeSensor(ArmmeEntity, SensorEntity):
     entity_description: ArmmeSensorDescription
 
     def __init__(
-        self, coordinator: ArmmeDataUpdateCoordinator, description: ArmmeSensorDescription
+        self,
+        coordinator: ArmmeDataUpdateCoordinator,
+        description: ArmmeSensorDescription,
     ) -> None:
+        """Bind a diagnostic reading to its sensor description."""
         super().__init__(coordinator, description.key)
         self.entity_description = description
 
     @property
     def available(self) -> bool:
+        """Return whether the snapshot contains this reading."""
         return super().available and self.native_value is not None
 
     @property
     def native_value(self) -> float | str | None:
+        """Read the diagnostic value from the current snapshot."""
         return self.entity_description.value(self.coordinator.data)

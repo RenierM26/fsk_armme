@@ -3,11 +3,13 @@
 import json
 
 import pytest
-from homeassistant.components.alarm_control_panel import AlarmControlPanelEntityFeature as Feature
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
+from homeassistant.components.alarm_control_panel import (
+    AlarmControlPanelEntityFeature as Feature,
+)
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from .conftest import Panel
 from .test_connectivity import fail_connections
@@ -33,7 +35,10 @@ async def reconnect(
 
 
 async def test_access_revoked_on_reconnect(
-    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, monkeypatch: pytest.MonkeyPatch
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """After the reconnect only partition 1 should advertise controls."""
     assert hass.states.get(GARAGE).attributes["supported_features"] == ALL_MODES
@@ -49,12 +54,17 @@ async def test_access_revoked_on_reconnect(
 
 
 async def test_stay_added_on_reconnect(
-    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, monkeypatch: pytest.MonkeyPatch
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A newly advertised stay profile should work through the HA action."""
     panel.capability.update(StayArm=False, StayArms=0)
     assert await hass.config_entries.async_reload(entry.entry_id)
-    assert not hass.states.get(GARAGE).attributes["supported_features"] & Feature.ARM_HOME
+    assert (
+        not hass.states.get(GARAGE).attributes["supported_features"] & Feature.ARM_HOME
+    )
     panel.capability.update(StayArm=True, StayArms=2)
     await reconnect(hass, entry, monkeypatch)
     assert entry.runtime_data.capability.stay_arms == 2
@@ -64,7 +74,10 @@ async def test_stay_added_on_reconnect(
 
 
 async def test_reconnect_keeps_names_consistent(
-    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, monkeypatch: pytest.MonkeyPatch
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The UI should identify a target consistently in Configure and on its controls."""
     panel.fail["GetDeviceProperties"] = (
@@ -72,7 +85,10 @@ async def test_reconnect_keeps_names_consistent(
         {
             "DeviceId": 42,
             "DeviceConfig": json.dumps(
-                {"PartitionNames": {"1": "Garage", "2": "House"}, "ZoneNames": {"1": "Back door"}}
+                {
+                    "PartitionNames": {"1": "Garage", "2": "House"},
+                    "ZoneNames": {"1": "Back door"},
+                }
             ),
         },
     )
@@ -85,7 +101,10 @@ async def test_reconnect_keeps_names_consistent(
 
 
 async def test_bypass_access_restored_on_reconnect(
-    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, monkeypatch: pytest.MonkeyPatch
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A reporting-only fallback should not duplicate a working bypass after rediscovery."""
     panel.capability["ZoneBypass"] = False
@@ -100,7 +119,10 @@ async def test_bypass_access_restored_on_reconnect(
 
 
 async def test_relabel_once_after_successful_read(
-    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, monkeypatch: pytest.MonkeyPatch
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failed first read must not trigger a reload or lose pending label changes."""
     original = entry.runtime_data
@@ -108,7 +130,10 @@ async def test_relabel_once_after_successful_read(
     await original.async_refresh()
     panel.fail["GetDeviceProperties"] = (
         200,
-        {"DeviceId": 42, "DeviceConfig": json.dumps({"PartitionNames": {"2": "Studio"}})},
+        {
+            "DeviceId": 42,
+            "DeviceConfig": json.dumps({"PartitionNames": {"2": "Studio"}}),
+        },
     )
     panel.fail["ZoneStatus"] = 503, {}
     await original.async_refresh()
