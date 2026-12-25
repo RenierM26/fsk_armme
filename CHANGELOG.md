@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## [0.3.1](https://github.com/RenierM26/fsk_armme/releases/tag/0.3.1) — 2026-12-25
+
+### Upgrading from 0.3.0
+
+- Update in Marketplace or replace the entire `custom_components/fsk_armme`
+  folder and restart Home Assistant. Keep your existing entry. The minimum
+  remains **Home Assistant Core 2026.12.3**. Home Assistant installs
+  pyfskelec 0.3.6 automatically.
+- User calls to `fsk_armme.arm_stay_profile` now require administrator access.
+  Standard alarm permissions are unchanged. Updating does not clear a
+  [blocked session](README.md#session-recovery).
+
+### Panel identity and access
+
 - Verify the account assignment, panel identity and labels before controls.
   Refuse unverifiable targets without replaying commands. Use pyfskelec
   0.3.6 to show the state that prevented a mode change without opening
@@ -14,6 +28,11 @@
   or partition check, a command is refused or Configure rejects a change.
   A legacy null serial no longer blocks setup. Conflicting serials still
   block access. Existing entry and entity IDs are unchanged.
+- Distinguish authentication and connection errors from a missing panel
+  during reconfiguration and reauthentication.
+
+### Monitoring and recovery
+
 - Recheck partition access before each setup retry until the first
   successful panel read, even if initial validation succeeded. A denied
   partition no longer blocks commands on other authorized partitions.
@@ -22,10 +41,6 @@
   15 minutes, even in read-only mode. Monitoring resumes without a reload
   when the panel reports a restored partition count and confirms access.
   Known access denials keep the faster five-minute check.
-- Distinguish authentication and connection errors from a missing panel
-  during reconfiguration and reauthentication.
-- User calls to `fsk_armme.arm_stay_profile` now require administrator access.
-  Standard alarm permissions are unchanged. No manual SDK update is needed.
 - Zone and partition binary sensors now treat unexpected non-boolean SDK
   flags as unavailable instead of displaying a potentially incorrect state.
 
