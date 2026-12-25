@@ -50,8 +50,9 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs [pyfskelec 0.3.3](https://pypi.org/project/pyfskelec/0.3.3/)
-with async support. If you used a PR preview, update the entire component and
+Home Assistant installs the SDK with async support. The 0.2.0 release uses
+[pyfskelec 0.3.3](https://pypi.org/project/pyfskelec/0.3.3/); the unreleased
+integration requires pyfskelec 0.3.4. If you used a PR preview, update the entire component and
 restart Home Assistant. No manual SDK reinstall is needed.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
@@ -192,7 +193,7 @@ unavailable. The next scheduled poll signs in again and checks the panel
 identity and partition access before reading status. During setup, Home
 Assistant schedules its own retry. Neither case creates a new Repair.
 
-If the connection drops mid-session, the integration allows a short time
+If the connection drops mid-session, the SDK allows a short time
 to connect for Close, within the original request timeout. It never
 resends a delivered Close or replays an alarm command. A failed read can
 recover on the next poll when Close was confirmed. If only an additional

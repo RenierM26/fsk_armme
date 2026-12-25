@@ -11,7 +11,6 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
 from pyfskelec import async_client
 
-from custom_components.fsk_armme import transport
 from custom_components.fsk_armme.const import CONF_OPEN_REJECTED, CONF_SESSION_UNCONFIRMED, DOMAIN
 
 from .test_monitoring import configure, sensor
@@ -99,7 +98,7 @@ async def test_close_connects_once_link_returns(hass, entry, panel, monkeypatch)
 
 async def test_outage_during_status_read_recovers_after_cleanup(hass, entry, panel, monkeypatch):
     """A failed read plus failed socket acquisition for Close can recover safely."""
-    monkeypatch.setattr(transport, "_CLOSE_DELAYS", (0,))
+    monkeypatch.setattr(async_client, "_CLOSE_DELAYS", (0,))
     fail_connections(monkeypatch, "Close", 1)
     panel.fail["PartitionStatusAll"] = 503, {}
     await entry.runtime_data.async_refresh()
@@ -256,7 +255,7 @@ async def test_cancelled_unsent_open_recovers(hass, entry, panel, monkeypatch):
 
 async def test_unsent_close_does_not_permit_reopening(hass, entry, panel, monkeypatch):
     """When the network never returns for Close there really is an open session."""
-    monkeypatch.setattr(transport, "_CLOSE_DELAYS", (0, 0))
+    monkeypatch.setattr(async_client, "_CLOSE_DELAYS", (0, 0))
     attempts = fail_connections(monkeypatch, "Close", 3)
     await entry.runtime_data.async_refresh()
     assert len(attempts) == 3
@@ -268,7 +267,7 @@ async def test_unsent_close_does_not_permit_reopening(hass, entry, panel, monkey
 
 async def test_command_and_close_are_each_sent_once(hass, entry, panel, monkeypatch):
     """An outage during cleanup must never replay a write or a delivered Close."""
-    monkeypatch.setattr(transport, "_CLOSE_DELAYS", (0, 0))
+    monkeypatch.setattr(async_client, "_CLOSE_DELAYS", (0, 0))
     attempts = fail_connections(monkeypatch, "Close", 2)
     await entry.runtime_data.async_set_mode(2, "away", None)
     assert len(attempts) == 3

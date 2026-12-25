@@ -23,7 +23,7 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
-from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary
+from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary, valid_panel_code
 from pyfskelec.async_client import AsyncArmMEClient
 
 from .api import (
@@ -33,7 +33,6 @@ from .api import (
     eligible,
     matches_entry,
     partition_number,
-    valid_panel_code,
     whole_number,
 )
 from .const import (

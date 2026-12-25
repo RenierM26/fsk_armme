@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Use pyfskelec 0.3.4 for connection handling, control eligibility, panel
+  code format and label identity checks. Home Assistant retains session
+  ownership, polling policy, read-only mode and Repairs.
+
 - Choose a named primary partition when supported. Reject invalid numbers
   without rounding and warn before redirecting existing zone automations.
   Keep your entry, entity IDs and polling settings on upgrade, including

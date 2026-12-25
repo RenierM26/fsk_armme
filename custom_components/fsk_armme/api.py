@@ -50,9 +50,7 @@ def configured_partition(entry: ConfigEntry) -> int | None:
 async def async_get_panel_names(client: AsyncArmMEClient, device_id: int) -> DeviceConfigNames:
     """Never label selectors, zones or controls with another panel's metadata."""
     properties = await client.get_device_properties(device_id)
-    if properties.device_id != device_id:
-        return DeviceConfigNames.from_json_string(None)
-    return properties.names
+    return properties.names_for(device_id)
 
 
 def create_client(
@@ -66,11 +64,6 @@ def create_client(
         session if session is not None else async_get_clientsession(hass),
         communicator_interval=communicator_seconds,
     )
-
-
-def valid_panel_code(code: object) -> bool:
-    """Match the SDK's PIN format without converting away leading zeroes."""
-    return isinstance(code, str) and code.isascii() and code.isdecimal()
 
 
 def eligible(device: DeviceSummary) -> bool:

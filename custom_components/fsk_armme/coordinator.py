@@ -28,11 +28,15 @@ from pyfskelec import (
     CommandRejectedError,
     DeviceCapability,
     DeviceSummary,
+    PanelOpenNotSentError,
     PanelOpenRejectedError,
     PanelSessionError,
     PartitionStatus,
     ZoneStatus,
+    control_blocked_reason,
+    valid_panel_code,
 )
+from pyfskelec import bypass_blocked_reason as sdk_bypass_blocked_reason
 from pyfskelec.async_client import MonitoringSnapshot
 from pyfskelec.models import DeviceConfigNames
 
@@ -41,7 +45,6 @@ from .api import (
     configured_partition,
     create_client,
     matches_entry,
-    valid_panel_code,
 )
 from .const import (
     COMMUNICATOR_INTERVAL,
@@ -93,6 +96,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             entry.options.get(CONF_COM_INTERVAL, COMMUNICATOR_INTERVAL.total_seconds())
         )
         self._transport = PanelTransport(hass)
+        self._needs_rediscovery = False
         self.extra_partitions: tuple[int, ...] = ()
         self.extra_zones: dict[int, tuple[ZoneStatus, ...]] = {}
         # Extend the SDK transaction boundary through state publication and unload.
@@ -148,7 +152,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self.device = device
         self.names = names
         self.capability = capability
-        self._transport.open_unsent = False
+        self._needs_rediscovery = False
 
         # The primary keeps the v1 IDs and remains the sole bypass target.
         # Extra targets are opt-in and rechecked against current metadata on every load.
@@ -187,19 +191,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         return True
 
     @callback
-    def _record_session_failure(self) -> bool:
-        """Persist the guard unless we know that Open never reached the service."""
-        if self._transport.open_unsent:
-            return False
-        defer_session(self.hass, self.entry)
-        return True
-
-    @callback
     def _record_cancellation(self, pin: str, err: asyncio.CancelledError) -> None:
         """Check the settled transaction before letting the next operation proceed."""
         if self.client.panel_session_pending(self.device.device_id):
             # A pending session belongs to the device, regardless of PIN changes.
-            self._record_session_failure()
+            defer_session(self.hass, self.entry)
+        elif isinstance(err.__cause__, PanelOpenNotSentError):
+            self._needs_rediscovery = True
         elif isinstance(err.__cause__, PanelOpenRejectedError):
             self._record_open_rejection(pin)
 
@@ -210,9 +208,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise UpdateFailed("Entry unloading")
             if reason := blocked_reason(self.entry):
                 raise UpdateFailedUnreachable(translation_domain=DOMAIN, translation_key=reason)
-            if self._transport.open_unsent:
-                # The SDK marks Open pending before it attempts to connect.
-                # Only a proven pre-dispatch failure permits a fresh client.
+            if self._needs_rediscovery:
+                # Only an unsent Open permits reconnecting on a later poll.
+                # Recheck panel identity and access before using the saved PIN.
                 await self._async_setup()
                 if self.entry.state is not ConfigEntryState.LOADED:
                     raise UpdateFailed("Entry changing")
@@ -226,7 +224,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                         observed = await self.client.read_snapshot(
                             self.device, pin, partition=number
                         )
-                    except PanelSessionError, PanelOpenRejectedError:
+                    except PanelSessionError, PanelOpenRejectedError, PanelOpenNotSentError:
                         raise
                     except ArmMERequestError:
                         # A failed optional read with confirmed cleanup only
@@ -255,16 +253,18 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise ConfigEntryAuthFailed(
                     translation_domain=DOMAIN, translation_key="auth"
                 ) from None
+            except PanelOpenNotSentError:
+                self._needs_rediscovery = True
+                raise UpdateFailedUnreachable(
+                    translation_domain=DOMAIN, translation_key="cannot_connect"
+                ) from None
             except (PanelSessionError, PanelOpenRejectedError) as err:
                 if isinstance(err, PanelOpenRejectedError):
                     self._record_open_rejection(pin)
                     key = "open_rejected"
-                elif self._record_session_failure():
-                    key = "session"
                 else:
-                    raise UpdateFailedUnreachable(
-                        translation_domain=DOMAIN, translation_key="cannot_connect"
-                    ) from None
+                    defer_session(self.hass, self.entry)
+                    key = "session"
                 if self.entry.state is ConfigEntryState.SETUP_IN_PROGRESS:
                     raise ConfigEntryError(translation_domain=DOMAIN, translation_key=key) from None
                 raise UpdateFailedUnreachable(
@@ -302,29 +302,15 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Use the SDK's account scope without disclosing assignments or roles."""
         if self.read_only:
             return "read_only"
-        if self.device.is_rest is not True:
-            return "https_device_not_confirmed"
-        if self.capability.rest_api is False:
-            return "rest_api_disabled"
-        if self.capability.has_panel is False:
-            return "panel_not_present"
-        if not 1 <= partition <= self.capability.partitions:
-            return "partition_not_controllable"
-        if not self.device.has_partition_access(partition):
-            return "partition_not_in_access_list"
-        return None
+        return control_blocked_reason(self.device, self.capability, partition)
 
     @property
     def bypass_blocked_reason(self) -> str | None:
         """Explain capability and access checks without exposing a zone or panel name."""
         if reason := self._control_blocked_reason(self.partition):
             return reason
-        if not self.capability.zone_bypass:
-            return "zone_bypass_not_advertised"
-        if not self.capability.zone_status:
-            return "zone_status_not_advertised"
-        if self.capability.zones < 1:
-            return "zone_count_missing"
+        if reason := sdk_bypass_blocked_reason(self.capability):
+            return reason
         if not self.last_update_success or not self.data.partition_available:
             return "partition_unavailable"
         if not self.data.zones:
@@ -343,7 +329,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 raise ServiceValidationError(translation_domain=DOMAIN, translation_key="read_only")
             if (
                 self._closing
-                or self._transport.open_unsent
+                or self._needs_rediscovery
                 or not self.last_update_success
                 or blocked_reason(self.entry)
             ):
@@ -380,8 +366,12 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             except ArmMERequestError as err:
                 # A write may have reached the panel. Do not present old data as current.
                 key = "unconfirmed"
-                if isinstance(err, PanelSessionError):
-                    key = "session" if self._record_session_failure() else "cannot_connect"
+                if isinstance(err, PanelOpenNotSentError):
+                    self._needs_rediscovery = True
+                    key = "cannot_connect"
+                elif isinstance(err, PanelSessionError):
+                    defer_session(self.hass, self.entry)
+                    key = "session"
                 error = HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
                 self.async_set_update_error(error)
                 raise error from None
