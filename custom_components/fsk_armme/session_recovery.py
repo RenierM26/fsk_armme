@@ -16,6 +16,7 @@ from .const import (
     CONF_SESSION_TIMEOUT,
     CONF_SESSION_UNCONFIRMED,
     DOMAIN,
+    SESSION_TIMEOUT_30S,
 )
 
 if TYPE_CHECKING:
@@ -27,9 +28,13 @@ _REVIEW_DELAY = 5 * 60
 _WAITING: HassKey[dict[str, tuple[str, float]]] = HassKey(f"{DOMAIN}_session_waits")
 
 
-def valid_timeout(minutes: object) -> bool:
-    """Require an explicit provider lifetime, not truthiness or a default."""
-    return type(minutes) is int and 5 <= minutes <= 1440
+def timeout_seconds(value: object) -> int:
+    """Only the explicit seconds preset is shorter than five whole minutes."""
+    if value == SESSION_TIMEOUT_30S:
+        return 30
+    if type(value) is int and 5 <= value <= 1440:
+        return value * 60
+    return 0
 
 
 class _Incident(TypedDict):
@@ -57,7 +62,7 @@ def blocked_reason(entry: ArmmeConfigEntry) -> str | None:
     if entry.data.get(CONF_OPEN_REJECTED):
         return "open_rejected"
     if guard := entry.data.get(CONF_SESSION_UNCONFIRMED):
-        if _known_incident(guard) and valid_timeout(
+        if _known_incident(guard) and timeout_seconds(
             entry.options.get(CONF_SESSION_TIMEOUT)
         ):
             return "session_retry"
@@ -76,9 +81,8 @@ def async_retry_after(hass: HomeAssistant, entry: ArmmeConfigEntry) -> float | N
     if entry.entry_id not in waits or waits[entry.entry_id][0] != incident:
         waits[entry.entry_id] = (incident, now)
     # Never infer expiry from review_at or from wall time advancing.
-    return max(
-        0.0, waits[entry.entry_id][1] + entry.options[CONF_SESSION_TIMEOUT] * 60 - now
-    )
+    seconds = timeout_seconds(entry.options[CONF_SESSION_TIMEOUT])
+    return max(0.0, waits[entry.entry_id][1] + seconds - now)
 
 
 @callback

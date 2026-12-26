@@ -19,6 +19,7 @@ from homeassistant.helpers import issue_registry as ir
 from .conftest import Panel, assert_entry_state, require_state
 from .test_automatic_recovery import GARAGE, RecoveryClock
 from .test_monitoring import configure, sensor
+from .test_partition_options import fields
 
 
 @pytest.fixture
@@ -293,4 +294,94 @@ async def test_invalid_timeouts(
     result = await options.async_configure(form["flow_id"], {"session_timeout": value})
     assert result["errors"] == {"session_timeout": "invalid_session_timeout"}
     assert not entry.options.get("session_timeout")
+    assert panel.calls == before
+
+
+@pytest.mark.parametrize("endpoint", ["Open", "Close"])
+async def test_thirty_second_recovery(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    timer: RecoveryClock,
+    endpoint: str,
+) -> None:
+    """Wait the full 30 seconds, then probe once even when a command was sent."""
+    await configure(hass, entry, session_timeout="30s", update_interval=15)
+    original = entry.runtime_data
+    panel.calls.clear()
+    panel.fail[endpoint] = (503, {})
+    with pytest.raises(HomeAssistantError):
+        await original.async_set_mode(2, "away", None)
+    assert panel.calls["AwayArm"] == int(endpoint == "Close")
+    panel.fail.clear()
+    before = panel.calls.copy()
+    await timer.advance(hass, 29)
+    await original.async_refresh()
+    with pytest.raises(HomeAssistantError):
+        await original.async_set_mode(2, "disarm", None)
+    assert panel.calls == before
+    assert entry.data[CONF_SESSION_UNCONFIRMED]
+    assert require_state(hass, GARAGE).state == "unavailable"
+    panel.partitions[1]["AwayArmed"] = False
+    await timer.advance(hass, 1)
+    assert_entry_state(entry, ConfigEntryState.LOADED)
+    assert entry.runtime_data is not original
+    assert CONF_SESSION_UNCONFIRMED not in entry.data
+    assert require_state(hass, GARAGE).state == "disarmed"
+    assert panel.calls["Open"] == before["Open"] + 1
+    assert panel.calls["ZoneStatus"] == before["ZoneStatus"] + 1
+    assert panel.calls["Close"] == before["Close"] + 1
+    assert panel.calls["AwayArm"] == before["AwayArm"]
+    assert not panel.calls["Disarm"]
+    assert not timer.timers
+
+
+async def test_thirty_second_expiry_rechecks_guard_on_reload(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, timer: RecoveryClock
+) -> None:
+    """A reload cannot shorten the wait or retry a refused code."""
+    await configure(hass, entry, session_timeout="30s")
+    panel.fail["Close"] = (503, {})
+    await entry.runtime_data.async_refresh()
+    panel.calls.clear()
+    panel.fail.clear()
+    await timer.advance(hass, 29)
+    assert not await hass.config_entries.async_reload(entry.entry_id)
+    assert_entry_state(entry, ConfigEntryState.SETUP_RETRY)
+    assert not panel.calls
+    await timer.advance(hass, 1)
+    panel.fail["Open"] = 200, {"Succeeded": False}
+    assert not await hass.config_entries.async_reload(entry.entry_id)
+    assert_entry_state(entry, ConfigEntryState.SETUP_ERROR)
+    assert entry.data[CONF_OPEN_REJECTED]
+    assert panel.calls["Open"] == 1
+    before = panel.calls.copy()
+    panel.fail.clear()
+    await timer.advance(hass, 600)
+    assert not await hass.config_entries.async_reload(entry.entry_id)
+    assert panel.calls == before
+
+
+async def test_recovery_selector_and_units(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, timer: RecoveryClock
+) -> None:
+    """The browser offers separate 30-second and 30-minute choices."""
+    options = hass.config_entries.options
+    form = await options.async_init(entry.entry_id)
+    field = fields(form)["session_timeout"]
+    assert field["default"] == "0"
+    selector = field["selector"]["select"]
+    assert selector["translation_key"] == "session_timeout"
+    assert {"0", "30s", "30"}.issubset(selector["options"])
+    await options.async_configure(form["flow_id"], {"session_timeout": "30s"})
+    await hass.async_block_till_done()
+    form = await options.async_init(entry.entry_id)
+    assert fields(form)["session_timeout"]["default"] == "30s"
+    await options.async_configure(form["flow_id"], {"session_timeout": "30"})
+    await hass.async_block_till_done()
+    panel.fail["Close"] = (503, {})
+    await entry.runtime_data.async_refresh()
+    assert list(timer.timers.values()) == [timer.now + 1800]
+    before = panel.calls.copy()
+    await timer.advance(hass, 30)
     assert panel.calls == before

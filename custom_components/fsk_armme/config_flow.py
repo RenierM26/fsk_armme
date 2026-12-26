@@ -59,9 +59,10 @@ from .const import (
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MIN_UPDATE_INTERVAL,
+    SESSION_TIMEOUT_30S,
 )
 from .coordinator import ArmmeConfigEntry
-from .session_recovery import require_credentials, valid_timeout
+from .session_recovery import require_credentials, timeout_seconds
 
 _SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 _DEFAULT_SECONDS = int(DEFAULT_UPDATE_INTERVAL.total_seconds())
@@ -589,7 +590,9 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             target = partition_number(user_input[CONF_PARTITION], limit)
             interval = whole_number(user_input[CONF_UPDATE_INTERVAL])
             cache = whole_number(user_input[CONF_COM_INTERVAL])
-            timeout = whole_number(user_input[CONF_SESSION_TIMEOUT])
+            timeout = user_input[CONF_SESSION_TIMEOUT]
+            if timeout != SESSION_TIMEOUT_30S:
+                timeout = whole_number(timeout)
             read_only = user_input[CONF_READ_ONLY]
             if target is None:
                 errors[CONF_PARTITION] = "invalid_partition"
@@ -602,7 +605,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 errors[CONF_UPDATE_INTERVAL] = "interval_too_short"
             elif cache is None or not 0 <= cache <= 86400:
                 errors[CONF_COM_INTERVAL] = "invalid_communicator_interval"
-            elif timeout != 0 and not valid_timeout(timeout):
+            elif timeout != 0 and not timeout_seconds(timeout):
                 errors[CONF_SESSION_TIMEOUT] = "invalid_session_timeout"
             elif target != current or any(
                 n != target and n not in saved_extra for n in extra
@@ -693,7 +696,14 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             probatio.Required(CONF_READ_ONLY, default=read_only): bool,
             probatio.Required(
                 CONF_SESSION_TIMEOUT, default=str(timeout or 0)
-            ): probatio.Coerce(str),
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=["0", SESSION_TIMEOUT_30S, "5", "10", "15", "30", "60"],
+                    mode=SelectSelectorMode.DROPDOWN,
+                    translation_key=CONF_SESSION_TIMEOUT,
+                    custom_value=True,
+                )
+            ),
         }
         if accessible:
             extras = [o for o in choices if int(o["value"]) in accessible]

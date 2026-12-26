@@ -79,13 +79,13 @@
           "partition": "Primary partition for existing zones and bypass switches",
           "update_interval": "Polling interval (seconds)",
           "read_only": "Read-only mode",
-          "session_timeout": "Confirmed session timeout (minutes)",
+          "session_timeout": "Confirmed session timeout",
           "communicator_interval": "Communicator refresh interval (seconds)",
           "extra_partitions": "Additional partitions to monitor"
         },
         "data_description": {
           "read_only": "Block all arm, disarm and bypass commands. Monitoring still uses your saved panel code.",
-          "session_timeout": "0 keeps manual recovery. Only enter 5–1440 if your provider confirms an old session must have ended by then. After that wait, Home Assistant uses the saved code to check status, never to repeat a command. Too short a wait could overlap sessions.",
+          "session_timeout": "Choose 30 seconds only if that expiry is confirmed for your panel. Custom numbers are whole minutes (5–1440). After the wait, Home Assistant uses the saved code to check status, never to repeat a command. If unsure, keep manual recovery.",
           "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
           "extra_partitions": "Adds read-only zone sensors. Selecting the primary partition here has no effect."
         }
@@ -99,8 +99,21 @@
       "partition_names_changed": "A selected partition name changed. Nothing was saved. Check the updated names and numbers, then select the partitions again.",
       "interval_too_short": "For a new polling interval, enter a whole number of seconds from 15 to 86400.",
       "invalid_partition": "Select an existing partition.",
-      "invalid_session_timeout": "Enter 0 to keep manual recovery, or a provider-confirmed timeout of 5–1440 whole minutes.",
+      "invalid_session_timeout": "Choose manual recovery, 30 seconds, or a confirmed timeout of 5–1440 whole minutes.",
       "invalid_communicator_interval": "Enter a whole number of seconds from 0 to 86400."
+    }
+  },
+  "selector": {
+    "session_timeout": {
+      "options": {
+        "0": "Manual recovery",
+        "30s": "30 seconds",
+        "5": "5 minutes",
+        "10": "10 minutes",
+        "15": "15 minutes",
+        "30": "30 minutes",
+        "60": "60 minutes"
+      }
     }
   },
   "entity": {
@@ -233,11 +246,11 @@
   "issues": {
     "session_retry": {
       "title": "Waiting to check ArmME status for {entry}",
-      "description": "The last session could not be confirmed closed. After the configured timeout, Home Assistant will verify access and check status with the saved code. Controls stay blocked until a fresh reading and a confirmed close. No command will be repeated. To stop automatic recovery, set **Confirmed session timeout** to **0** in **Configure**."
+      "description": "The last session could not be confirmed closed. After the configured timeout, Home Assistant will verify access and check status with the saved code. Controls stay blocked until a fresh reading and a confirmed close. No command will be repeated. To stop automatic recovery, set **Confirmed session timeout** to **Manual recovery** in **Configure**."
     },
     "session": {
       "title": "Verify the previous ArmME session for {entry}",
-      "description": "A session could not be confirmed closed. Polling and controls are blocked. Independently verify that the old session ended, then open **Settings → Devices & services → FSK ArmME (MiFalcon) → Reconfigure**. If your provider guarantees a maximum session lifetime, you can instead set **Confirmed session timeout** in **Configure**. If unsure, leave it blocked. Check the panel before repeating any command."
+      "description": "A session could not be confirmed closed. Polling and controls are blocked. Independently verify that the old session ended, then open **Settings → Devices & services → FSK ArmME (MiFalcon) → Reconfigure**. If you know the maximum session lifetime for this panel, you can instead set **Confirmed session timeout** in **Configure**. If unsure, leave it blocked. Check the panel before repeating any command."
     },
     "open_rejected": {
       "title": "Check ArmME panel access for {entry}",

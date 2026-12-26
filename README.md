@@ -104,9 +104,9 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   entire entry. It also applies to automations and the stay-profile action.
   It does not cancel a command already in progress. Monitoring still opens
   sessions using the saved code. This option is also available during setup.
-- **Confirmed session timeout (minutes)** defaults to 0 (manual recovery).
-  Only set this if you know the provider's guaranteed maximum session
-  lifetime. See [Session recovery](#session-recovery).
+- **Confirmed session timeout** defaults to **Manual recovery**.
+  Choose **30 seconds** or a longer timeout only if you know the maximum
+  session lifetime for this panel. See [Session recovery](#session-recovery).
 - **Polling interval** is 30 seconds by default. New intervals must be
   15–86400 seconds. You can keep a longer interval from 0.2.0 when saving
   other settings. Each extra partition adds one sequential panel session
@@ -267,19 +267,23 @@ session records always need manual confirmation:
    Confirm the session ended and correct the code if needed. A reload or
    account reauthentication is not confirmation.
 
-**Automatic status recovery (opt-in).** Ask your provider whether it
-guarantees a maximum time until a disconnected session has ended, including
-when the response to Open or Close is lost. If there is no confirmed bound,
-leave **Confirmed session timeout** at **0**. A successful login, a working
-mobile app and a five-minute wait are not proof of closure.
+**Automatic status recovery (opt-in).** Under **Settings → Devices &
+services → FSK ArmME (MiFalcon) → Configure → Confirmed session timeout**,
+choose **30 seconds** if you have confirmed that a disconnected session on
+your panel always expires within that time, even if the Open or Close
+response was lost. This is separate from the normal polling interval.
+For longer timeouts choose a preset or enter whole minutes (5–1440),
+rounding up. A bare **30** means **30 minutes**, not 30 seconds.
 
-Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**,
-enter at least that bound, rounded up to whole minutes (5–1440). A shorter
-wait could open overlapping sessions. You can also enable this for an
-existing 0.3.1 session Repair. A full wait starts on first enabling it,
-after every new uncertain session and after a Home Assistant restart.
-Reloading an entry cannot skip the wait. Set it back to **0** to stop
-pending automatic recovery.
+Waiting too little could overlap sessions. If you do not know the maximum
+lifetime, leave **Manual recovery** selected and check with your provider.
+A successful login or a working mobile app does not prove closure.
+
+You can also enable this for an existing 0.3.1 session Repair. A full wait
+starts on first enabling it, after every new uncertain session and after a
+Home Assistant restart. Reloading an entry cannot skip the wait. Home
+Assistant's setup backoff may extend it. Select **Manual recovery** to
+cancel a pending automatic check.
 
 Home Assistant then signs in, verifies the panel and primary partition,
 and uses the saved code for **one fresh primary status read**. A successful
