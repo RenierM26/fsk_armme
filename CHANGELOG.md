@@ -7,6 +7,11 @@
   or a longer timeout. Manual confirmation remains the default. Recovery
   rechecks panel identity and access, reads status without replaying
   commands and stops on an explicit code rejection.
+- Existing blocks, including those from 0.3.1, require manual confirmation
+  once. Only new versioned records qualify for automatic recovery. Repairs
+  distinguish waiting from failed verification and required manual action.
+- Retain the first verified serial even when invalid panel labels prevent
+  recovery, a command or a partition change.
 
 ## [0.3.1](https://github.com/RenierM26/fsk_armme/releases/tag/0.3.1) — 2026-12-25
 

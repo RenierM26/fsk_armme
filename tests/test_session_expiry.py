@@ -92,7 +92,7 @@ async def test_recover_status_only(
 async def test_opt_in_from_existing_repair(
     hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, timer: RecoveryClock
 ) -> None:
-    """Setting a timeout in setup error starts a full wait on a 0.3.1 guard."""
+    """Setting a timeout in setup error starts a full wait on a current guard."""
     panel.fail["Close"] = (503, {})
     await entry.runtime_data.async_refresh()
     await timer.advance(hass, 300)

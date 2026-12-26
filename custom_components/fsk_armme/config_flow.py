@@ -69,6 +69,8 @@ _DEFAULT_SECONDS = int(DEFAULT_UPDATE_INTERVAL.total_seconds())
 _DEFAULT_COM = int(COMMUNICATOR_INTERVAL.total_seconds())
 # Fall back to a validated number rather than building an unbounded list.
 _MAX_CHOICES = 256
+# Even an empty or malformed stored marker requires explicit confirmation.
+_NO_SESSION = object()
 
 
 def _partition_choices(count: int, names: Mapping[str, str]) -> list[SelectOptionDict]:
@@ -125,7 +127,7 @@ async def _async_targets(
     if capability.device_type_id != device.device_type_id:
         raise ArmMERequestError("Unexpected device type")
     device, names = await async_get_panel_metadata(
-        client, device, verify=True, numeric_fallback=initial_partition is not None
+        client, device, verify_id=True, numeric_fallback=initial_partition is not None
     )
     return _Targets(device, capability.partitions, names)
 
@@ -157,7 +159,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
     _username = ""
     _password = ""
-    _recovery_guard: object = None
+    _recovery_guard: object = _NO_SESSION
     _rejected_guard: object = None
     _devices: dict[str, DeviceSummary]
     _client: AsyncArmMEClient
@@ -277,8 +279,10 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             if self._metadata_pending and device.has_partition_access(target):
                 return None
             return "cannot_verify_partition"
-        if fresh.device.device_type_id != device.device_type_id or (
-            self._limit and not fresh.limit
+        if (
+            fresh.names.invalid_fields
+            or fresh.device.device_type_id != device.device_type_id
+            or (self._limit and not fresh.limit)
         ):
             return "cannot_verify_partition"
         choices = fresh.choices
@@ -395,9 +399,11 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         """Update credentials without changing the configured panel."""
         entry = self._get_reconfigure_entry()
         if user_input is None:
-            self._recovery_guard = entry.data.get(CONF_SESSION_UNCONFIRMED)
+            self._recovery_guard = entry.data.get(CONF_SESSION_UNCONFIRMED, _NO_SESSION)
             self._rejected_guard = entry.data.get(CONF_OPEN_REJECTED)
-            if self._recovery_guard and not require_credentials(entry):
+            if self._recovery_guard is not _NO_SESSION and not require_credentials(
+                entry
+            ):
                 return await self.async_step_confirm_session()
         return await self._credentials(entry, "reconfigure", user_input)
 
@@ -407,7 +413,8 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Apply credentials and confirmation together, never to a newer incident."""
         if (
-            entry.data.get(CONF_SESSION_UNCONFIRMED) != self._recovery_guard
+            entry.data.get(CONF_SESSION_UNCONFIRMED, _NO_SESSION)
+            != self._recovery_guard
             or entry.data.get(CONF_OPEN_REJECTED) != self._rejected_guard
         ):
             return self.async_abort(reason="session_changed")
@@ -421,7 +428,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Allow an optional code change for a recent failure without a rejection."""
         entry = self._get_reconfigure_entry()
-        if not self._recovery_guard or require_credentials(entry):
+        if self._recovery_guard is _NO_SESSION or require_credentials(entry):
             return self.async_abort(reason="session_changed")
         errors = {}
         if user_input is not None:
@@ -475,12 +482,15 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
             probatio.Required(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
         }
-        if self._recovery_guard:
+        if self._recovery_guard is not _NO_SESSION:
             fields[probatio.Required(CONF_SESSION_ENDED, default=False)] = bool
         if user_input is not None:
             password = user_input[CONF_PASSWORD]
             code = user_input[CONF_PANEL_CODE]
-            if self._recovery_guard and user_input.get(CONF_SESSION_ENDED) is not True:
+            if (
+                self._recovery_guard is not _NO_SESSION
+                and user_input.get(CONF_SESSION_ENDED) is not True
+            ):
                 errors[CONF_SESSION_ENDED] = "confirmation_required"
             elif not valid_panel_code(code):
                 errors[CONF_PANEL_CODE] = "invalid_code"
@@ -636,6 +646,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     # The panel identity is verified independently of whether
                     # this account can select the requested partitions.
                     async_bind_serial(self.hass, entry, fresh.device)
+                    if fresh.names.invalid_fields:
+                        fresh = None
                 if (
                     fresh is None
                     or not fresh.limit

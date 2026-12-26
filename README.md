@@ -258,8 +258,12 @@ blocks new sessions, even across reloads and restarts. **By default**
 a runtime failure appears as a setup error after five minutes. That timer
 does not contact the panel or prove that the old session expired.
 
-**Manual recovery (default).** Older blocks from 0.2.0 and incomplete
-session records always need manual confirmation:
+**Manual recovery (default).** If a session was already blocked before
+the upgrade, confirm it manually once. Versions 0.2.0 and 0.3.1 wrote the
+same unversioned record, so the integration cannot tell which created it.
+Selecting a timeout cannot clear an old, incomplete or unrecognized record.
+
+To recover manually:
 
 1. Verify independently that the previous session ended. **If you cannot
    verify this, leave the session blocked.**
@@ -279,9 +283,9 @@ Waiting too little could overlap sessions. If you do not know the maximum
 lifetime, leave **Manual recovery** selected and check with your provider.
 A successful login or a working mobile app does not prove closure.
 
-You can also enable this for an existing 0.3.1 session Repair. A full wait
-starts on first enabling it, after every new uncertain session and after a
-Home Assistant restart. Reloading an entry cannot skip the wait. Home
+Only new, versioned session records qualify. A full wait starts on first
+enabling recovery for such a record, after every new uncertain session and
+after a Home Assistant restart. Reloading an entry cannot skip the wait. Home
 Assistant's setup backoff may extend it. Select **Manual recovery** to
 cancel a pending automatic check.
 
@@ -291,6 +295,12 @@ read and confirmed Close clear the Repair. Additional partitions resume on
 the next regular poll. No arm, disarm or bypass command is ever replayed.
 If an earlier command may have reached the panel, check the actual state
 before deciding whether to send a new one.
+
+**If recovery stops**, check the Repair. A temporary outage leaves the
+automatic check pending. If verification fails, check the original panel,
+its labels and primary partition access in ArmME, then reload the entry.
+A verified serial stays bound even if an optional label is malformed.
+If authentication fails, follow the reauthentication prompt instead.
 
 **Open was explicitly refused.** Automatic attempts with the saved code stop,
 including when Open was part of an arm or bypass command. Check the code

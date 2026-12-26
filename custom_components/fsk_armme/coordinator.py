@@ -170,12 +170,17 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 )
                 await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
             device, names = await async_get_bound_panel(
-                client, self.entry, verify=self._recovering
+                client, self.entry, verify_id=self._recovering
             )
             # The identity is verified even if capability or access checks fail.
             check_entry()
             async_bind_serial(self.hass, self.entry, device)
             data = self.entry.data
+            if self._recovering and names.invalid_fields:
+                # A malformed optional name cannot undo the verified identity.
+                raise ConfigEntryError(
+                    translation_domain=DOMAIN, translation_key="invalid_labels"
+                )
             if recheck_access:
                 # A later poll can retry with this login after a capability outage.
                 self._entry_data = data
@@ -570,7 +575,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         device_id = self.device.device_id
         capability = await self.client.get_device_capability(device_id)
         device, names = await async_get_bound_panel(
-            self.client, self.entry, verify=True
+            self.client, self.entry, verify_id=True
         )
         self._check_command_entry()
         if (
@@ -584,7 +589,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             async_bind_serial(self.hass, self.entry, device)
             raise PanelIdentityError("Changed control identity")
         if (
-            device.name != self.device.name
+            names.invalid_fields
+            or device.name != self.device.name
             or names.partition_names != self.names.partition_names
             or names.zone_names != self.names.zone_names
         ):

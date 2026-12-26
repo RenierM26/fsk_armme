@@ -60,10 +60,10 @@ async def async_get_panel_metadata(
     client: AsyncArmMEClient,
     device: DeviceSummary,
     *,
-    verify: bool = False,
+    verify_id: bool = False,
     numeric_fallback: bool = False,
 ) -> tuple[DeviceSummary, DeviceConfigNames]:
-    """Reject conflicting identities and keep bad optional labels out of entities."""
+    """Verify identity separately so callers can bind it before checking labels."""
     properties = await client.get_device_properties(device.device_id)
     if (
         device.serial_no
@@ -72,16 +72,13 @@ async def async_get_panel_metadata(
     ):
         raise PanelIdentityError("Inconsistent serial numbers")
     if properties.device_id != device.device_id:
-        if verify and (not numeric_fallback or properties.serial_no):
+        if verify_id and (not numeric_fallback or properties.serial_no):
             raise PanelIdentityError("Unexpected device ID")
         # As in v1, an unrelated properties response supplies no names.
         return device, DeviceConfigNames.from_json_string(None)
     if not device.serial_no and properties.serial_no:
         device = replace(device, serial_no=properties.serial_no)
-    names = properties.names_for(device.device_id, serial_no=device.serial_no)
-    if verify and names.invalid_fields:
-        raise PanelIdentityError("Cannot verify panel labels")
-    return device, names
+    return device, properties.names_for(device.device_id, serial_no=device.serial_no)
 
 
 def create_client(
@@ -137,13 +134,13 @@ def async_bind_serial(
 
 
 async def async_get_bound_panel(
-    client: AsyncArmMEClient, entry: ArmmeConfigEntry, *, verify: bool = False
+    client: AsyncArmMEClient, entry: ArmmeConfigEntry, *, verify_id: bool = False
 ) -> tuple[DeviceSummary, DeviceConfigNames]:
     """Resolve the stored identity before using a saved PIN or accepting labels."""
     device = await client.get_device_by_id(int(entry.data[CONF_DEVICE_ID]))
     if device is None or not eligible(device):
         raise PanelIdentityError("Missing device")
-    device, names = await async_get_panel_metadata(client, device, verify=verify)
+    device, names = await async_get_panel_metadata(client, device, verify_id=verify_id)
     if not matches_entry(device, entry):
         raise PanelIdentityError("Changed device")
     return device, names

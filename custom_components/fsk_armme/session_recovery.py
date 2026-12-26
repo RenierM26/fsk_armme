@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 # Escalation is not evidence of session expiry. Only an explicitly configured
 # provider lifetime permits a fresh status check, never a retry of Open or Close.
 _REVIEW_DELAY = 5 * 60
+_INCIDENT_VERSION = 1
 _WAITING: HassKey[dict[str, tuple[str, float]]] = HassKey(f"{DOMAIN}_session_waits")
 
 
@@ -38,17 +39,20 @@ def timeout_seconds(value: object) -> int:
 
 
 class _Incident(TypedDict):
-    """The persisted 0.3.1 session marker."""
+    """Only explicitly versioned incidents can allow automatic recovery."""
 
+    version: int
     id: str
     review_at: float
 
 
 def _known_incident(guard: object) -> TypeGuard[_Incident]:
-    """Legacy blocks and the old retry_at format always require confirmation."""
+    """0.2.0 and 0.3.1 wrote identical unversioned markers. Never infer provenance."""
     return (
         isinstance(guard, dict)
-        and guard.keys() == {"id", "review_at"}
+        and guard.keys() == {"version", "id", "review_at"}
+        and type(guard["version"]) is int
+        and guard["version"] == _INCIDENT_VERSION
         and isinstance(guard["id"], str)
         and len(guard["id"]) == 32
         and type(guard["review_at"]) in (int, float)
@@ -61,10 +65,10 @@ def blocked_reason(entry: ArmmeConfigEntry) -> str | None:
     """Check before creating a client, polling or issuing a command."""
     if entry.data.get(CONF_OPEN_REJECTED):
         return "open_rejected"
-    if guard := entry.data.get(CONF_SESSION_UNCONFIRMED):
-        if _known_incident(guard) and timeout_seconds(
-            entry.options.get(CONF_SESSION_TIMEOUT)
-        ):
+    if CONF_SESSION_UNCONFIRMED in entry.data:
+        if not _known_incident(entry.data[CONF_SESSION_UNCONFIRMED]):
+            return "session_manual"
+        if timeout_seconds(entry.options.get(CONF_SESSION_TIMEOUT)):
             return "session_retry"
         return "session"
     return None
@@ -92,10 +96,16 @@ def async_report_block(
     """Surface persistent guards, not transient network or account errors."""
     if hass.config_entries.async_get_entry(entry.entry_id) is not entry:
         return
+    issue_id = f"access_{entry.entry_id}"
+    previous = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    # Dismissing a wait must not hide a later request for action. Keep
+    # dismissal across retries that report the same outcome.
+    if previous and previous.dismissed_version and previous.translation_key != reason:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
     ir.async_create_issue(
         hass,
         DOMAIN,
-        f"access_{entry.entry_id}",
+        issue_id,
         config_entry_id=entry.entry_id,
         is_fixable=False,
         severity=ir.IssueSeverity.ERROR,
@@ -129,7 +139,11 @@ def defer_session(
     """Persist the block under the transaction lock, including during unload."""
     key = CONF_OPEN_REJECTED if rejected else CONF_SESSION_UNCONFIRMED
     # Distinguish successive failures even when they happen in the same tick.
-    guard = {"id": uuid4().hex, "review_at": time() + _REVIEW_DELAY}
+    guard: _Incident = {
+        "version": _INCIDENT_VERSION,
+        "id": uuid4().hex,
+        "review_at": time() + _REVIEW_DELAY,
+    }
     hass.config_entries.async_update_entry(entry, data={**entry.data, key: guard})
     reason = blocked_reason(entry)
     assert reason is not None

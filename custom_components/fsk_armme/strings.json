@@ -218,6 +218,12 @@
     "bad_capability": {
       "message": "The reported capabilities do not match the panel."
     },
+    "invalid_labels": {
+      "message": "ArmME returned invalid panel labels. Check the panel configuration before reloading the integration."
+    },
+    "session_manual": {
+      "message": "This session requires manual confirmation. Verify the previous session ended, then use Reconfigure."
+    },
     "session_retry": {
       "message": "Session unconfirmed. Home Assistant will check status after the configured timeout. No alarm command will be repeated."
     },
@@ -244,6 +250,18 @@
     }
   },
   "issues": {
+    "session_manual": {
+      "title": "Manually confirm the previous ArmME session for {entry}",
+      "description": "This session record is from an older version or cannot be verified. Automatic recovery cannot clear it. Independently verify that the previous session ended, then use **Settings → Devices & services → FSK ArmME (MiFalcon) → Reconfigure** to confirm and enter your password and panel code. If unsure, leave it blocked."
+    },
+    "session_verification_failed": {
+      "title": "ArmME recovery stopped for {entry}",
+      "description": "Home Assistant could not verify the panel or primary partition. No further retry is scheduled. Check the original panel identity, labels, and partition access in ArmME. After correcting the problem, **Reload** the integration under **Settings → Devices & services**. Do not use the saved code on a replacement panel."
+    },
+    "session_reauth": {
+      "title": "Check ArmME credentials for {entry}",
+      "description": "Automatic recovery stopped because authentication failed. Follow the reauthentication prompt under **Settings → Devices & services** to correct the account credentials or panel code. Signing in does not confirm session closure."
+    },
     "session_retry": {
       "title": "Waiting to check ArmME status for {entry}",
       "description": "The last session could not be confirmed closed. After the configured timeout, Home Assistant will verify access and check status with the saved code. Controls stay blocked until a fresh reading and a confirmed close. No command will be repeated. To stop automatic recovery, set **Confirmed session timeout** to **Manual recovery** in **Configure**."
