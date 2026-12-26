@@ -55,6 +55,7 @@ from .const import (
     CONF_SESSION_TIMEOUT,
     CONF_SESSION_UNCONFIRMED,
     CONF_UPDATE_INTERVAL,
+    CONF_WIFI,
     DEFAULT_PARTITION,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
@@ -559,6 +560,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         partition = current
         seconds = entry.options.get(CONF_UPDATE_INTERVAL, _DEFAULT_SECONDS)
         com = entry.options.get(CONF_COM_INTERVAL, _DEFAULT_COM)
+        wifi = entry.options.get(CONF_WIFI, "off")
         read_only = entry.options.get(CONF_READ_ONLY, False) is not False
         timeout = entry.options.get(CONF_SESSION_TIMEOUT, 0)
         saved_extra = entry.options.get(CONF_EXTRA_PARTITIONS, [])
@@ -600,6 +602,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             target = partition_number(user_input[CONF_PARTITION], limit)
             interval = whole_number(user_input[CONF_UPDATE_INTERVAL])
             cache = whole_number(user_input[CONF_COM_INTERVAL])
+            wifi = user_input[CONF_WIFI]
             timeout = user_input[CONF_SESSION_TIMEOUT]
             if timeout != SESSION_TIMEOUT_30S:
                 timeout = whole_number(timeout)
@@ -680,6 +683,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                         CONF_PARTITION: target,
                         CONF_UPDATE_INTERVAL: interval,
                         CONF_COM_INTERVAL: cache,
+                        CONF_WIFI: wifi,
                         CONF_SESSION_TIMEOUT: timeout,
                         CONF_READ_ONLY: read_only,
                         CONF_EXTRA_PARTITIONS: [n for n in extra if n != target],
@@ -704,6 +708,13 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             ): probatio.Coerce(str),
             probatio.Required(CONF_COM_INTERVAL, default=str(com)): probatio.Coerce(
                 str
+            ),
+            probatio.Required(CONF_WIFI, default=wifi): SelectSelector(
+                SelectSelectorConfig(
+                    options=["off", "status", "signal"],
+                    mode=SelectSelectorMode.DROPDOWN,
+                    translation_key=CONF_WIFI,
+                )
             ),
             probatio.Required(CONF_READ_ONLY, default=read_only): bool,
             probatio.Required(

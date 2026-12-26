@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add optional [Wi-Fi diagnostics](README.md#monitoring-options). **Status only**
+  distinguishes router and server connections, reports Wi-Fi as the indicated
+  path only with a confirmed server link, and shows Wi-Fi support, Wi-Fi
+  enabled and Sigfox enabled. **Status and signal bars** also scans for the
+  configured network. Missing readings do not imply cellular failover.
+- No upgrade steps. Diagnostics default to **Off**. Existing entity IDs,
+  automations, permissions, commands and recovery are unchanged. Enabling
+  diagnostics adds requests inside normal primary polls, not extra sessions.
+
 ## [0.4.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.4.0) — 2026-12-26
 
 ### Upgrading from 0.3.1

@@ -111,6 +111,8 @@ class Panel:
         """Serve only the API surface used by the integration."""
         path = request.path
         name = "Token" if path == "/Token" else path.split("/")[3]
+        if name == "Wifi":
+            name = path.split("/")[4]
         self.paths.append(path)
         self.calls[name] += 1
         if request.method == "POST" and name != "Token":

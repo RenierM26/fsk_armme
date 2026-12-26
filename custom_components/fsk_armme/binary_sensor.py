@@ -5,6 +5,7 @@ from functools import partial
 from typing import Literal
 
 from pyfskelec import PartitionStatus
+from pyfskelec.async_client import MonitoringSnapshot
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -45,6 +46,14 @@ _ZONE_DETAILS = (
 type Discovery = Iterator[tuple[str, Callable[[], ArmmeEntity]]]
 type Channel = Literal["inputs", "outputs"]
 
+_RADIO_FLAGS: dict[str, Callable[[MonitoringSnapshot], bool | None]] = {
+    "wifi_supported": lambda data: data.wifi.available if data.wifi else None,
+    "wifi_enabled": lambda data: data.wifi.enabled if data.wifi else None,
+    "wifi_router": lambda data: data.wifi.router_connected if data.wifi else None,
+    "wifi_server": lambda data: data.wifi.server_connected if data.wifi else None,
+    "sigfox_enabled": lambda data: data.sigfox_enabled,
+}
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -53,6 +62,8 @@ async def async_setup_entry(
 ) -> None:
     """Discover diagnostics without treating an omitted flag as false."""
     coordinator = entry.runtime_data
+    if coordinator.wifi.mode in ("status", "signal"):
+        async_add_entities(ArmmeRadioSensor(coordinator, key) for key in _RADIO_FLAGS)
 
     def zones(partition: int | None = None) -> Discovery:
         prefix = "" if partition is None else f"partition-{partition}-"
@@ -119,6 +130,30 @@ async def async_setup_entry(
                     )
 
     async_discover_rows(coordinator, async_add_entities, discover)
+
+
+class ArmmeRadioSensor(ArmmeEntity, BinarySensorEntity):
+    """Expose communicator diagnostics once per panel, not per partition."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: ArmmeDataUpdateCoordinator, key: str) -> None:
+        """Bind the optional flag to a stable device-level ID."""
+        super().__init__(coordinator, key)
+        self._attr_translation_key = key
+        self._read = _RADIO_FLAGS[key]
+        if key in ("wifi_router", "wifi_server"):
+            self._attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return the reported state without guessing a cellular fallback."""
+        return self._read(self.coordinator.data)
+
+    @property
+    def available(self) -> bool:
+        """Do not show an unsuccessful read as a negative signal."""
+        return super().available and self.is_on is not None
 
 
 class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):

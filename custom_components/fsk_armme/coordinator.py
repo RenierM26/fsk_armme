@@ -59,12 +59,14 @@ from .const import (
     CONF_READ_ONLY,
     CONF_SESSION_UNCONFIRMED,
     CONF_UPDATE_INTERVAL,
+    CONF_WIFI,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MIN_UPDATE_INTERVAL,
 )
 from .session_recovery import async_retry_after, blocked_reason, defer_session
 from .transport import PanelTransport
+from .wifi import WifiPolling
 
 _LOGGER = logging.getLogger(__name__)
 _ACCESS_RECHECK_INTERVAL = timedelta(minutes=5).total_seconds()
@@ -112,6 +114,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self.communicator_seconds = int(
             entry.options.get(CONF_COM_INTERVAL, COMMUNICATOR_INTERVAL.total_seconds())
         )
+        self.wifi = WifiPolling(entry.options.get(CONF_WIFI, "off"))
         self._transport = PanelTransport(hass)
         self._needs_rediscovery = False
         self._refresh_access_at: float | None = None
@@ -375,9 +378,21 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                             # Do not combine rows from different access scopes.
                             raise UpdateFailed("Monitored partitions changed")
                 # Read primary last so controls use the latest full panel report.
-                primary = await self.client.read_snapshot(
-                    self.device, pin, partition=self.partition
-                )
+                if (
+                    self._recovering
+                    or self._entry_data.get(CONF_PENDING_ASSIGNMENT)
+                    or self.entry.options is not self._entry_options
+                    or self.wifi.mode == "off"
+                ):
+                    primary = await self.client.read_snapshot(
+                        self.device, pin, partition=self.partition
+                    )
+                else:
+                    requested = self.wifi.due()
+                    primary = await self.client.read_snapshot(
+                        self.device, pin, partition=self.partition, wifi=requested
+                    )
+                    primary = self.wifi.apply(primary, requested)
                 if self._recovering and not primary.partition_available:
                     raise UpdateFailed(
                         translation_domain=DOMAIN,

@@ -78,15 +78,34 @@ SENSORS = (
 )
 
 
+_ACTIVE_PATH = ArmmeSensorDescription(
+    key="active_path",
+    translation_key="active_path",
+    device_class=SensorDeviceClass.ENUM,
+    options=["wifi"],
+    value=lambda data: data.wifi.active_path if data.wifi else None,
+)
+_WIFI_SIGNAL = ArmmeSensorDescription(
+    key="wifi_signal",
+    translation_key="wifi_signal",
+    native_unit_of_measurement="bars",
+    value=lambda data: data.wifi.signal_bars if data.wifi else None,
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ArmmeConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Retain all four v1 diagnostic IDs even if a value is temporarily absent."""
-    async_add_entities(
-        ArmmeSensor(entry.runtime_data, description) for description in SENSORS
-    )
+    coordinator = entry.runtime_data
+    sensors = [ArmmeSensor(coordinator, description) for description in SENSORS]
+    if coordinator.wifi.mode in ("status", "signal"):
+        sensors.append(ArmmeSensor(coordinator, _ACTIVE_PATH))
+    if coordinator.wifi.mode == "signal":
+        sensors.append(ArmmeSensor(coordinator, _WIFI_SIGNAL))
+    async_add_entities(sensors)
 
 
 class ArmmeSensor(ArmmeEntity, SensorEntity):

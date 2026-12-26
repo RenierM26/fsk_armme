@@ -61,9 +61,11 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs [pyfskelec 0.3.6](https://pypi.org/project/pyfskelec/0.3.6/)
-with async support automatically. If you used a PR preview, replace the
-entire component and restart Home Assistant. No manual SDK update is needed.
+Home Assistant installs [pyfskelec](https://pypi.org/project/pyfskelec/)
+with async support automatically. Release 0.4.0 uses SDK 0.3.6. The Wi-Fi
+preview uses a pinned SDK test archive instead. When upgrading from a PR
+preview, replace the entire component and restart Home Assistant. No manual
+SDK update is needed.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
@@ -118,6 +120,25 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   **Communicator refresh interval** controls the cache, not a second poll
   timer. The default is 300 seconds; 0 requests fresh data on every
   snapshot, including each additional partition. Maximum: 86400 seconds.
+- **Wi-Fi diagnostics** is **Off** by default. **Status only (no scan)**
+  checks Wi-Fi support, whether Wi-Fi is enabled, the router connection
+  and the server link on the first normal primary poll and then at most
+  every five minutes. It also shows whether Sigfox is enabled when the
+  panel reports it. **Status and signal bars (includes scan)** also asks
+  the panel to scan at most every 15 minutes. These intervals are separate
+  from the communicator cache. A slower polling interval delays readings.
+  Neither mode opens extra sessions or runs Wi-Fi checks during commands
+  or session recovery.
+
+**Active communication path** shows **Wi-Fi** only when the panel confirms
+a server link over Wi-Fi. This does not prove other radios are idle. A router
+connection, SIM signal or enabled Sigfox setting alone does not identify the
+route. If the link cannot be confirmed, the sensor is unavailable rather than
+guessing which radio or SIM is in use.
+
+**Wi-Fi signal** shows the configured network's strength in bars (up to four),
+not a percentage or dBm. Network names and scan results are not saved. Missing
+or expired readings are unavailable, not zero.
 
 Before changing the primary partition or adding a monitored partition,
 ArmME verifies panel identity, current capacity, partition access and

@@ -81,12 +81,14 @@
           "read_only": "Read-only mode",
           "session_timeout": "Confirmed session timeout",
           "communicator_interval": "Communicator refresh interval (seconds)",
+          "wifi_diagnostics": "Wi-Fi diagnostics",
           "extra_partitions": "Additional partitions to monitor"
         },
         "data_description": {
           "read_only": "Block all arm, disarm and bypass commands. Monitoring still uses your saved panel code.",
           "session_timeout": "Choose 30 seconds only if that expiry is confirmed for your panel. Custom numbers are whole minutes (5–1440). After the wait, Home Assistant uses the saved code to check status, never to repeat a command. If unsure, keep manual recovery.",
           "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
+          "wifi_diagnostics": "Check the router and Wi-Fi server link every five minutes. Signal mode also asks the panel to scan for the configured network every fifteen minutes. Network names are not saved.",
           "extra_partitions": "Adds read-only zone sensors. Selecting the primary partition here has no effect."
         }
       }
@@ -104,6 +106,13 @@
     }
   },
   "selector": {
+    "wifi_diagnostics": {
+      "options": {
+        "off": "Off",
+        "status": "Status only (no scan)",
+        "signal": "Status and signal bars (includes scan)"
+      }
+    },
     "session_timeout": {
       "options": {
         "0": "Manual recovery",
@@ -118,6 +127,15 @@
   },
   "entity": {
     "sensor": {
+      "active_path": {
+        "name": "Active communication path",
+        "state": {
+          "wifi": "Wi-Fi"
+        }
+      },
+      "wifi_signal": {
+        "name": "Wi-Fi signal"
+      },
       "system_voltage": {
         "name": "System voltage"
       },
@@ -137,6 +155,21 @@
       }
     },
     "binary_sensor": {
+      "wifi_supported": {
+        "name": "Wi-Fi supported"
+      },
+      "wifi_enabled": {
+        "name": "Wi-Fi enabled"
+      },
+      "wifi_router": {
+        "name": "Wi-Fi router connection"
+      },
+      "wifi_server": {
+        "name": "Wi-Fi server link"
+      },
+      "sigfox_enabled": {
+        "name": "Sigfox enabled"
+      },
       "ac_fail": {
         "name": "{name} AC failure"
       },
