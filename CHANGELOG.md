@@ -2,14 +2,27 @@
 
 ## Unreleased
 
+## [0.4.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.4.0) — 2026-12-26
+
+### Upgrading from 0.3.1
+
+- Update in Marketplace or replace the entire `custom_components/fsk_armme`
+  folder and restart Home Assistant. Keep the existing entry. Entity IDs,
+  partitions, permissions and polling settings are unchanged. The minimum
+  remains **Home Assistant Core 2026.12.3** and the SDK remains pyfskelec 0.3.6.
+- If a session was already blocked, verify independently that it ended
+  before confirming it in **Reconfigure**. If unsure, leave it blocked.
+
+### Session recovery
+
 - Add optional [automatic status recovery](README.md#session-recovery)
   after a confirmed session timeout. In **Configure**, choose **30 seconds**
-  or a longer timeout. Manual confirmation remains the default. Recovery
-  rechecks panel identity and access, reads status without replaying
-  commands and stops on an explicit code rejection.
-- Existing blocks, including those from 0.3.1, require manual confirmation
-  once. Only new versioned records qualify for automatic recovery. Repairs
-  distinguish waiting from failed verification and required manual action.
+  or a longer timeout only if it covers the maximum session lifetime for
+  your panel. Manual recovery remains the default.
+- Only new, versioned session records qualify. ArmME rechecks panel identity
+  and access, reads fresh status and requires a confirmed Close. It never
+  replays commands and stops automatic attempts if the code is rejected.
+- Repairs distinguish waiting from failed verification and required manual action.
   Dismissed Repairs stay dismissed after a restart unless the outcome changes.
 - Retain the first verified serial even when invalid panel labels prevent
   recovery, a command or a partition change.
