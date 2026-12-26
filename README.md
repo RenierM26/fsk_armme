@@ -10,15 +10,19 @@ integration connects to the ArmME cloud over HTTPS using
 
 [![Open FSK ArmME in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=RenierM26&repository=fsk_armme&category=integration)
 
-**[Release 0.3.1](https://github.com/RenierM26/fsk_armme/releases/tag/0.3.1)**
+**[Release 0.4.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.4.0)**
 requires **Home Assistant Core 2026.12.3 or later** and an enabled ArmME
 panel with HTTPS support. MQTT-only panels are not supported.
 
-**Upgrading from 0.3.0 or 0.2.0?** [Update the integration](#installation-and-upgrades)
-and keep your existing entry. User calls to the [numbered stay profile
-action](#numbered-stay-profiles) now require administrator access.
-Standard alarm permissions are unchanged. Updating alone does not clear
-a [blocked session](#session-recovery).
+**Upgrading to 0.4.0?** [Update the integration](#installation-and-upgrades)
+and keep your existing entry. [Automatic status recovery](#session-recovery)
+is optional. Choose **Configure → Confirmed session timeout** only if you
+know the maximum session lifetime for your panel. Existing session blocks
+still require one manual confirmation after you verify the session ended.
+
+**Coming from 0.3.0 or 0.2.0?** User calls to the [numbered stay profile
+action](#numbered-stay-profiles) require administrator access as of 0.3.1.
+Standard alarm permissions are unchanged.
 
 Upgrading from **Armme(Beta)**? Read the
 [breaking changes](#breaking-changes-for-existing-installations) first.
