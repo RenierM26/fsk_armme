@@ -10,6 +10,7 @@
 - Existing blocks, including those from 0.3.1, require manual confirmation
   once. Only new versioned records qualify for automatic recovery. Repairs
   distinguish waiting from failed verification and required manual action.
+  Dismissed Repairs stay dismissed after a restart unless the outcome changes.
 - Retain the first verified serial even when invalid panel labels prevent
   recovery, a command or a partition change.
 

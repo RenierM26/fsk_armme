@@ -98,9 +98,14 @@ def async_report_block(
         return
     issue_id = f"access_{entry.entry_id}"
     previous = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
-    # Dismissing a wait must not hide a later request for action. Keep
-    # dismissal across retries that report the same outcome.
-    if previous and previous.dismissed_version and previous.translation_key != reason:
+    # Core restores non-persistent issues without a translation key.
+    # Only a known change of outcome should override a dismissal.
+    if (
+        previous
+        and previous.dismissed_version
+        and previous.translation_key is not None
+        and previous.translation_key != reason
+    ):
         ir.async_delete_issue(hass, DOMAIN, issue_id)
     ir.async_create_issue(
         hass,

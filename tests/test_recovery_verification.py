@@ -225,3 +225,41 @@ async def test_dismissed_wait_does_not_hide_required_action(
     else:
         assert issue.translation_key == "session_retry"
         assert issue.dismissed_version is not None
+
+
+async def test_dismissed_repair_survives_registry_restore(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, timer: RecoveryClock
+) -> None:
+    """Restoring a non-persistent issue loses the reason, not the dismissal."""
+    await configure(hass, entry, session_timeout="30s")
+    panel.fail["Close"] = (503, {})
+    await entry.runtime_data.async_refresh()
+    registry = ir.async_get(hass)
+    key = f"access_{entry.entry_id}"
+    dismissed = registry.async_ignore(DOMAIN, key, True).dismissed_version
+    assert dismissed is not None
+    panel.fail.clear()
+    panel.calls.clear()
+
+    await registry.async_load()
+    restored = registry.async_get_issue(DOMAIN, key)
+    assert restored is not None and restored.translation_key is None
+    assert restored.dismissed_version == dismissed
+    assert not await hass.config_entries.async_reload(entry.entry_id)
+    assert_entry_state(entry, ConfigEntryState.SETUP_RETRY)
+    assert not panel.calls
+    pending = registry.async_get_issue(DOMAIN, key)
+    assert pending is not None and pending.active
+    assert pending.translation_key == "session_retry"
+    assert pending.dismissed_version == dismissed
+
+    # Once the reason is known again, a real outcome change must surface.
+    panel.devices[0]["SerialNo"] = "REPLACEMENT"
+    await timer.advance(hass, 30)
+    assert not await hass.config_entries.async_reload(entry.entry_id)
+    assert_entry_state(entry, ConfigEntryState.SETUP_ERROR)
+    assert not panel.calls["Open"]
+    stopped = registry.async_get_issue(DOMAIN, key)
+    assert stopped is not None and stopped.active
+    assert stopped.translation_key == "session_verification_failed"
+    assert stopped.dismissed_version is None
