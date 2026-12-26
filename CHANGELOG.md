@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add optional [automatic status recovery](README.md#session-recovery)
+  after a provider-confirmed session timeout. Manual confirmation remains
+  the default. Recovery rechecks panel identity and access, reads status
+  without replaying commands and stops on an explicit code rejection.
+
 ## [0.3.1](https://github.com/RenierM26/fsk_armme/releases/tag/0.3.1) — 2026-12-25
 
 ### Upgrading from 0.3.0

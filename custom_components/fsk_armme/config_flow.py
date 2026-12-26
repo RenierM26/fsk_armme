@@ -52,6 +52,7 @@ from .const import (
     CONF_PENDING_ASSIGNMENT,
     CONF_READ_ONLY,
     CONF_SESSION_ENDED,
+    CONF_SESSION_TIMEOUT,
     CONF_SESSION_UNCONFIRMED,
     CONF_UPDATE_INTERVAL,
     DEFAULT_PARTITION,
@@ -60,7 +61,7 @@ from .const import (
     MIN_UPDATE_INTERVAL,
 )
 from .coordinator import ArmmeConfigEntry
-from .session_recovery import require_credentials
+from .session_recovery import require_credentials, valid_timeout
 
 _SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 _DEFAULT_SECONDS = int(DEFAULT_UPDATE_INTERVAL.total_seconds())
@@ -548,6 +549,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         seconds = entry.options.get(CONF_UPDATE_INTERVAL, _DEFAULT_SECONDS)
         com = entry.options.get(CONF_COM_INTERVAL, _DEFAULT_COM)
         read_only = entry.options.get(CONF_READ_ONLY, False) is not False
+        timeout = entry.options.get(CONF_SESSION_TIMEOUT, 0)
         saved_extra = entry.options.get(CONF_EXTRA_PARTITIONS, [])
         extra = saved_extra
         state = entry.state
@@ -587,6 +589,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             target = partition_number(user_input[CONF_PARTITION], limit)
             interval = whole_number(user_input[CONF_UPDATE_INTERVAL])
             cache = whole_number(user_input[CONF_COM_INTERVAL])
+            timeout = whole_number(user_input[CONF_SESSION_TIMEOUT])
             read_only = user_input[CONF_READ_ONLY]
             if target is None:
                 errors[CONF_PARTITION] = "invalid_partition"
@@ -599,6 +602,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 errors[CONF_UPDATE_INTERVAL] = "interval_too_short"
             elif cache is None or not 0 <= cache <= 86400:
                 errors[CONF_COM_INTERVAL] = "invalid_communicator_interval"
+            elif timeout != 0 and not valid_timeout(timeout):
+                errors[CONF_SESSION_TIMEOUT] = "invalid_session_timeout"
             elif target != current or any(
                 n != target and n not in saved_extra for n in extra
             ):
@@ -660,6 +665,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                         CONF_PARTITION: target,
                         CONF_UPDATE_INTERVAL: interval,
                         CONF_COM_INTERVAL: cache,
+                        CONF_SESSION_TIMEOUT: timeout,
                         CONF_READ_ONLY: read_only,
                         CONF_EXTRA_PARTITIONS: [n for n in extra if n != target],
                     },
@@ -685,6 +691,9 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 str
             ),
             probatio.Required(CONF_READ_ONLY, default=read_only): bool,
+            probatio.Required(
+                CONF_SESSION_TIMEOUT, default=str(timeout or 0)
+            ): probatio.Coerce(str),
         }
         if accessible:
             extras = [o for o in choices if int(o["value"]) in accessible]
