@@ -7,10 +7,11 @@ handles the cloud protocol and command verification.
 ## Local checks
 
 From the repository root, use Python 3.14 in a fresh virtual environment.
-Released dependencies install from PyPI. A PR preview may pin a verified SDK archive. Tests run the integration and the
+The dependencies install from PyPI. Tests run the integration and the
 installed SDK against the **loopback simulator** in
 [`tests/conftest.py`](tests/conftest.py). No cloud login, real panel or
-Home Assistant configuration is needed. MQTT tests replace only the Paho network client, not the SDK decoder or Home Assistant lifecycle.
+Home Assistant configuration is needed. MQTT tests replace only the Paho
+network client, not the SDK decoder or Home Assistant lifecycle.
 
 ```bash
 python3.14 -m venv .venv

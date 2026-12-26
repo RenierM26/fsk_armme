@@ -7,15 +7,15 @@ Arm and disarm individual partitions, check zone activity and manage zone
 bypass on FSK Electronics ArmME (MiFalcon) alarm panels. This unofficial
 integration connects to the ArmME cloud via
 [pyfskelec](https://github.com/RenierM26/pyfskelec). HTTPS supports polling
-and controls. The preview also supports [read-only ArmME MQTT](#armme-mqtt)
-for compatible devices. Neither mode requires a local broker.
+and controls. Compatible devices can use [read-only ArmME MQTT](#armme-mqtt)
+instead. Neither mode requires a local broker.
 
 [![Open FSK ArmME in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=RenierM26&repository=fsk_armme&category=integration)
 
 **[Release 0.4.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.4.0)**
 requires **Home Assistant Core 2026.12.3 or later** and an enabled ArmME
-panel with HTTPS support. The MQTT and network diagnostics below require
-the PR preview, not release 0.4.0.
+panel with HTTPS support. MQTT monitoring and the new network diagnostics
+described below are not part of 0.4.0.
 
 **Upgrading to 0.4.0?** [Update the integration](#installation-and-upgrades)
 and keep your existing entry. [Automatic status recovery](#session-recovery)
@@ -64,11 +64,9 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs [pyfskelec](https://pypi.org/project/pyfskelec/)
-automatically. Release 0.4.0 uses SDK 0.3.6. This preview uses a pinned
-SDK test archive with the async and MQTT extras instead. When upgrading from a PR
-preview, replace the entire component and restart Home Assistant. No manual
-SDK update is needed.
+Home Assistant installs the SDK automatically. This branch uses
+[pyfskelec 0.3.7](https://pypi.org/project/pyfskelec/0.3.7/) with async and
+MQTT support. Release 0.4.0 uses SDK 0.3.6. No manual SDK update is needed.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**

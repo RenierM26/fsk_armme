@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use [pyfskelec 0.3.7](https://pypi.org/project/pyfskelec/0.3.7/) with
+  async and MQTT support. Home Assistant installs it automatically.
 - Add [read-only cloud MQTT monitoring](README.md#armme-mqtt) for explicitly
   non-REST devices. The default requires no panel code. Opt in to panel
   monitoring for partition states and panel-wide zone activity. A failed
