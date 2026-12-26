@@ -20,7 +20,7 @@ def test_manifest_and_translations() -> None:
     assert manifest["domain"] == COMPONENT.name
     assert manifest["iot_class"] == "cloud_polling"
     (requirement,) = map(Requirement, manifest["requirements"])
-    assert requirement.name == "pyfskelec" and requirement.extras == {"async"}
+    assert requirement.name == "pyfskelec" and requirement.extras == {"async", "mqtt"}
     assert version("pyfskelec") in requirement.specifier
     assert json.loads((COMPONENT / "strings.json").read_text()) == json.loads(
         (COMPONENT / "translations/en.json").read_text()

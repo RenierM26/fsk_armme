@@ -5,6 +5,7 @@ from functools import partial
 from typing import Literal
 
 from pyfskelec import PartitionStatus
+from pyfskelec.async_client import MonitoringSnapshot
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -15,7 +16,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
-from .entity import ArmmeEntity, async_discover_rows, partition_name, zone_name
+from .entity import (
+    ArmmeEntity,
+    MqttEntity,
+    async_discover_rows,
+    partition_name,
+    zone_name,
+)
+from .mqtt import MqttCoordinator, MqttEntry, is_mqtt
 
 PARALLEL_UPDATES = 0
 
@@ -45,14 +53,27 @@ _ZONE_DETAILS = (
 type Discovery = Iterator[tuple[str, Callable[[], ArmmeEntity]]]
 type Channel = Literal["inputs", "outputs"]
 
+_RADIO_FLAGS: dict[str, Callable[[MonitoringSnapshot], bool | None]] = {
+    "wifi_supported": lambda data: data.wifi.available if data.wifi else None,
+    "wifi_enabled": lambda data: data.wifi.enabled if data.wifi else None,
+    "wifi_router": lambda data: data.wifi.router_connected if data.wifi else None,
+    "wifi_server": lambda data: data.wifi.server_connected if data.wifi else None,
+    "sigfox_enabled": lambda data: data.sigfox_enabled,
+}
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ArmmeConfigEntry,
+    entry: ArmmeConfigEntry | MqttEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Discover diagnostics without treating an omitted flag as false."""
+    if is_mqtt(entry):
+        _setup_mqtt(entry.runtime_data, async_add_entities)
+        return
     coordinator = entry.runtime_data
+    if coordinator.wifi.enabled:
+        async_add_entities(ArmmeRadioSensor(coordinator, key) for key in _RADIO_FLAGS)
 
     def zones(partition: int | None = None) -> Discovery:
         prefix = "" if partition is None else f"partition-{partition}-"
@@ -119,6 +140,30 @@ async def async_setup_entry(
                     )
 
     async_discover_rows(coordinator, async_add_entities, discover)
+
+
+class ArmmeRadioSensor(ArmmeEntity, BinarySensorEntity):
+    """Expose communicator diagnostics once per panel, not per partition."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: ArmmeDataUpdateCoordinator, key: str) -> None:
+        """Bind the optional flag to a stable device-level ID."""
+        super().__init__(coordinator, key)
+        self._attr_translation_key = key
+        self._read = _RADIO_FLAGS[key]
+        if key in ("wifi_router", "wifi_server"):
+            self._attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return the reported state without guessing a cellular fallback."""
+        return self._read(self.coordinator.data)
+
+    @property
+    def available(self) -> bool:
+        """Do not show an unsuccessful read as a negative signal."""
+        return super().available and self.is_on is not None
 
 
 class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):
@@ -233,3 +278,60 @@ class ArmmeComBinarySensor(ArmmeEntity, BinarySensorEntity):
             return None
         rows = com.inputs if self._channel == "inputs" else com.outputs
         return rows[self._index] if self._index < len(rows) else None
+
+
+def _setup_mqtt(coordinator: MqttCoordinator, add: AddEntitiesCallback) -> None:
+    add(MqttWifiSensor(coordinator, key) for key in ("wifi_router", "wifi_server"))
+
+    def discover() -> Iterator[tuple[str, Callable[[], MqttZone]]]:
+        for number in sorted(coordinator.data.zones):
+            yield str(number), partial(MqttZone, coordinator, number)
+
+    async_discover_rows(coordinator, add, discover)
+
+
+class MqttWifiSensor(MqttEntity, BinarySensorEntity):
+    """Distinguish a working router association from a working server link."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+
+    def __init__(self, coordinator: MqttCoordinator, key: str) -> None:
+        """Use the same flag labels as the HTTPS transport."""
+        super().__init__(coordinator, key)
+        self._attr_translation_key = key
+        self._server = key == "wifi_server"
+
+    @property
+    def is_on(self) -> bool | None:
+        """Use only the reported Wi-Fi flag."""
+        com = self.coordinator.data.communicator
+        return com.wifi_server if self._server else com.wifi_connected
+
+    @property
+    def available(self) -> bool:
+        """Missing flags are unavailable, not disconnected."""
+        return super().available and self.is_on is not None
+
+
+class MqttZone(MqttEntity, BinarySensorEntity):
+    """Monitor a panel-wide MQTT zone, not an HTTPS partition row."""
+
+    _attr_translation_key = "mqtt_zone"
+
+    def __init__(self, coordinator: MqttCoordinator, number: int) -> None:
+        """Use a separate ID namespace for the global broker indices."""
+        super().__init__(coordinator, f"mqtt-zone-{number}")
+        self._attr_translation_placeholders = {"number": str(number)}
+        self._number = number
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return only the reported activity bit."""
+        row = self.coordinator.data.zones.get(self._number)
+        return row.is_active if row else None
+
+    @property
+    def available(self) -> bool:
+        """Do not carry old readings into a new session."""
+        return super().available and self.is_on is not None

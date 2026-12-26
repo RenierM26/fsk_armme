@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Use [pyfskelec 0.3.7](https://pypi.org/project/pyfskelec/0.3.7/) with
+  async and MQTT support. Home Assistant installs it automatically.
+- Add [read-only cloud MQTT monitoring](README.md#armme-mqtt) for explicitly
+  non-REST devices. The default requires no panel code. Opt in to panel
+  monitoring for partition states and panel-wide zone activity. A failed
+  PIN session blocks unattended reconnect until reconfigured.
+- Report cellular and Wi-Fi link data and firmware from MQTT. The optional
+  masked SIM suffix is off by default. Never infer an active SIM.
+- Add opt-in local IPv4, gateway and netmask sensors to HTTPS monitoring,
+  with or without signal scans. Addresses and SIM suffixes can be recorded
+  in Home Assistant history when enabled.
+
+- Add optional [Wi-Fi diagnostics](README.md#monitoring-options). **Status only**
+  distinguishes router and server connections, reports Wi-Fi as the indicated
+  path only with a confirmed server link, and shows Wi-Fi support, Wi-Fi
+  enabled and Sigfox enabled. **Status and signal bars** also scans for the
+  configured network. Missing readings do not imply cellular failover.
+- No upgrade steps. Diagnostics default to **Off**. Existing entity IDs,
+  automations, permissions, commands and recovery are unchanged. Enabling
+  diagnostics adds requests inside normal primary polls, not extra sessions.
+
 ## [0.4.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.4.0) — 2026-12-26
 
 ### Upgrading from 0.3.1

@@ -12,10 +12,13 @@ from homeassistant.components.alarm_control_panel import (
     CodeFormat,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import DOMAIN
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
-from .entity import ArmmeEntity, async_discover_rows, partition_name
+from .entity import ArmmeEntity, MqttEntity, async_discover_rows, partition_name
+from .mqtt import MqttCoordinator, MqttEntry, is_mqtt
 
 PARALLEL_UPDATES = 1
 
@@ -33,10 +36,13 @@ _STATES = {
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ArmmeConfigEntry,
+    entry: ArmmeConfigEntry | MqttEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Discover reported partitions and keep a missing selection unavailable."""
+    if is_mqtt(entry):
+        _setup_mqtt(entry.runtime_data, async_add_entities)
+        return
     coordinator = entry.runtime_data
 
     def discover() -> Iterator[tuple[str, Callable[[], ArmmeEntity]]]:
@@ -120,3 +126,42 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
     async def async_alarm_disarm(self, code: str | None = None) -> None:
         """Disarm this partition."""
         await self.coordinator.async_set_mode(self._number, "disarm", code)
+
+
+def _setup_mqtt(coordinator: MqttCoordinator, add: AddEntitiesCallback) -> None:
+    def discover() -> Iterator[tuple[str, Callable[[], MqttPartition]]]:
+        for number in sorted(coordinator.data.partitions):
+            yield str(number), partial(MqttPartition, coordinator, number)
+
+    async_discover_rows(coordinator, add, discover)
+
+
+class MqttPartition(MqttEntity, AlarmControlPanelEntity):
+    """Monitor the reported partition index without exposing any controls."""
+
+    _attr_supported_features = AlarmControlPanelEntityFeature(0)
+    _attr_code_arm_required = False
+    _attr_translation_key = "mqtt_partition"
+
+    def __init__(self, coordinator: MqttCoordinator, number: int) -> None:
+        """Bind the entity to the reported number, not its row position."""
+        super().__init__(coordinator, f"partition-{number}")
+        self._attr_translation_placeholders = {"number": str(number)}
+        self._number = number
+
+    @property
+    def available(self) -> bool:
+        """Require a current report from this connection."""
+        return super().available and self._number in self.coordinator.data.partitions
+
+    @property
+    def alarm_state(self) -> AlarmControlPanelState | None:
+        """Conflicting or missing modes must not be interpreted as disarmed."""
+        row = self.coordinator.data.partitions.get(self._number)
+        return _STATES[row.alarm_state_for()] if row is not None else None
+
+    async def async_alarm_disarm(self, code: str | None = None) -> None:
+        """Home Assistant exposes Disarm even for an alarm with zero features."""
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="read_only"
+        )

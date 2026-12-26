@@ -1,0 +1,268 @@
+"""ArmME's own WSS push feed. Never translate a saved HTTPS entry into MQTT."""
+
+import asyncio
+from collections.abc import Mapping
+from contextlib import closing
+from dataclasses import replace
+from datetime import datetime, timedelta
+import logging
+from threading import Event, Thread
+from typing import Any, TypeIs
+
+from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary, valid_panel_code
+from pyfskelec.async_client import AsyncArmMEClient
+from pyfskelec.mqtt import ArmMEMqttSnapshot, armme_mqtt_serial, watch_armme_panel
+
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.const import (
+    CONF_PASSWORD,
+    CONF_USERNAME,
+    EVENT_HOMEASSISTANT_STOP,
+    Platform,
+)
+from homeassistant.core import Event as HassEvent, HomeAssistant, callback
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryError,
+    ConfigEntryNotReady,
+)
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+
+from .api import create_client
+from .const import (
+    CONF_DEVICE_ID,
+    CONF_DEVICE_SERIAL,
+    CONF_MQTT,
+    CONF_MQTT_BLOCK,
+    CONF_PANEL_CODE,
+    CONF_SIM_SUFFIX,
+    DOMAIN,
+)
+from .coordinator import ArmmeConfigEntry
+from .session_recovery import async_clear_block, async_report_block
+
+_LOGGER = logging.getLogger(__name__)
+_ACCESS_INTERVAL = timedelta(seconds=120)
+_RECONNECT_DELAY = 30
+type MqttEntry = ConfigEntry[MqttCoordinator]
+
+
+def is_mqtt(entry: ArmmeConfigEntry | MqttEntry) -> TypeIs[MqttEntry]:
+    """Only a new, explicitly enrolled entry can use the broker."""
+    return entry.data.get(CONF_MQTT) is True
+
+
+def mqtt_device(
+    devices: list[DeviceSummary], device_id: int, serial: str
+) -> DeviceSummary | None:
+    """Reject changed or ambiguous device IDs and canonical broker addresses."""
+    matches = [d for d in devices if d.device_id == device_id]
+    if len(matches) != 1 or not serial or matches[0].serial_no != serial:
+        return None
+    device = matches[0]
+    key = armme_mqtt_serial(device)
+    if not key or sum(armme_mqtt_serial(d) == key for d in devices) != 1:
+        return None
+    return device
+
+
+def _restricted(device: DeviceSummary) -> bool:
+    return bool(device.partition_access) and not any(
+        row.partition == -1 for row in device.partition_access
+    )
+
+
+def _failure() -> ConfigEntryError:
+    return ConfigEntryError(translation_domain=DOMAIN, translation_key="mqtt_stopped")
+
+
+class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
+    """One worker and one state cache per connection. HA state stays on the loop."""
+
+    device: DeviceSummary
+
+    def __init__(self, hass: HomeAssistant, entry: MqttEntry) -> None:
+        """Keep the synchronous SDK out of the event loop and HA's shared pool."""
+        super().__init__(hass, _LOGGER, config_entry=entry, name="ArmME MQTT")
+        self.entry = entry
+        self._bound: Mapping[str, Any] = entry.data
+        self._client: AsyncArmMEClient = create_client(hass)
+        self._stop = Event()
+        self._worker = Thread(target=self._watch, name="ArmME MQTT", daemon=True)
+        self._ready = asyncio.Event()
+        self._received = False
+        self._checking = False
+        self._code: str | None = self._bound.get(CONF_PANEL_CODE)
+        self.include_suffix = entry.options.get(CONF_SIM_SUFFIX) is True
+        self.platforms = [Platform.SENSOR, Platform.BINARY_SENSOR]
+        if self._code is not None:
+            self.platforms.append(Platform.ALARM_CONTROL_PANEL)
+
+    async def _resolve(self) -> DeviceSummary:
+        device = mqtt_device(
+            await self._client.list_devices(),
+            self._bound[CONF_DEVICE_ID],
+            self._bound[CONF_DEVICE_SERIAL],
+        )
+        if (
+            device is None
+            or self.entry.data is not self._bound
+            or self.entry.unique_id != device.serial_no
+            or self._stop.is_set()
+        ):
+            raise _failure()
+        return device
+
+    async def async_start(self) -> None:
+        """Revalidate the exact account device before handing credentials to WSS."""
+        if self._bound.get(CONF_MQTT_BLOCK) or (
+            self._code is not None and not valid_panel_code(self._code)
+        ):
+            raise _failure()
+        try:
+            await self._client.login_password(
+                self._bound[CONF_USERNAME], self._bound[CONF_PASSWORD]
+            )
+            self.device = await self._resolve()
+        except ArmMEAuthError:
+            raise ConfigEntryAuthFailed from None
+        except ArmMERequestError:
+            raise ConfigEntryNotReady("ArmME discovery unavailable") from None
+
+        self.entry.async_on_unload(
+            self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._shutdown)
+        )
+        self.entry.async_on_unload(self.async_drain)
+        self._worker.start()
+        try:
+            await self._ready.wait()
+            if self._stop.is_set() or self.entry.data is not self._bound:
+                raise _failure()
+            # Recheck account access independently of incoming status changes.
+            self.entry.async_on_unload(
+                async_track_time_interval(
+                    self.hass,
+                    self._check_access,
+                    _ACCESS_INTERVAL,
+                    cancel_on_shutdown=True,
+                )
+            )
+        except BaseException:
+            await self.async_drain()
+            raise
+        async_clear_block(self.hass, self.entry)
+
+    async def _check_access(self, _: datetime) -> None:
+        if self._stop.is_set() or self._checking:
+            return
+        self._checking = True
+        try:
+            current = await self._resolve()
+            if (
+                current.partition_access != self.device.partition_access
+                or current.device_type_id != self.device.device_type_id
+            ):
+                self._ended(False)
+        except ArmMEAuthError, ArmMERequestError, ConfigEntryError:
+            self._ended(False)
+        finally:
+            self._checking = False
+
+    def _watch(self) -> None:
+        """Only this thread consumes and closes the blocking SDK iterator."""
+        lost = False
+        try:
+            with closing(
+                watch_armme_panel(
+                    self.device,
+                    email=self._bound[CONF_USERNAME],
+                    password=self._bound[CONF_PASSWORD],
+                    panel_code=self._code,
+                    include_sim_suffix=self.include_suffix,
+                    stop_event=self._stop,
+                )
+            ) as stream:
+                for update in stream:
+                    if update.snapshot is None:
+                        lost = True
+                        break
+                    if self._stop.is_set():
+                        return
+                    self.hass.loop.call_soon_threadsafe(self._receive, update.snapshot)
+        except Exception:
+            # Never log an SDK or Paho exception, payload, topic, PIN or account.
+            # Even an unexpected worker exit must invalidate the observations.
+            lost = False
+        finally:
+            self.hass.loop.call_soon_threadsafe(self._ended, lost)
+
+    @callback
+    def _receive(self, snapshot: ArmMEMqttSnapshot) -> None:
+        if self._stop.is_set():
+            return
+        if (
+            self.entry.data is not self._bound
+            or snapshot.device_id != self.device.device_id
+        ):
+            self._ended(False)
+            return
+        if self._code is None:
+            snapshot = replace(snapshot, partitions={}, zones={})
+        elif _restricted(self.device):
+            # MQTT zone indices have no verified mapping to partitions.
+            snapshot = replace(
+                snapshot,
+                partitions={
+                    n: row
+                    for n, row in snapshot.partitions.items()
+                    if self.device.has_partition_access(n)
+                },
+                zones={},
+            )
+        self._received = True
+        self.async_set_updated_data(snapshot)
+        self._ready.set()
+
+    @callback
+    def _ended(self, lost: bool) -> None:
+        if self._stop.is_set():
+            return
+        self._stop.set()
+        self._ready.set()
+        if self._received:
+            self.async_set_update_error(UpdateFailed("ArmME MQTT monitoring stopped"))
+        if self.entry.data is not self._bound or self.hass.is_stopping:
+            return
+        if self._code is not None:
+            # A refused PIN or lost session must not be replayed by a reload.
+            self.hass.config_entries.async_update_entry(
+                self.entry, data={**self._bound, CONF_MQTT_BLOCK: True}
+            )
+        elif lost and self._received:
+            # A cleanly identified network loss may reconnect without a PIN.
+            self.entry.async_on_unload(
+                async_call_later(self.hass, _RECONNECT_DELAY, self._reconnect)
+            )
+            return
+        async_report_block(self.hass, self.entry, "mqtt_stopped")
+
+    @callback
+    def _reconnect(self, _: datetime) -> None:
+        if (
+            self.entry.state is ConfigEntryState.LOADED
+            and self.entry.data is self._bound
+            and not self.hass.is_stopping
+            and not self.entry.disabled_by
+        ):
+            self.hass.config_entries.async_schedule_reload(self.entry.entry_id)
+
+    async def _shutdown(self, _: HassEvent) -> None:
+        await self.async_drain()
+
+    async def async_drain(self) -> None:
+        """Do not let a previous connection race a reload or leave Paho running."""
+        self._stop.set()
+        self._ready.set()
+        if self._worker.is_alive():
+            await self.hass.async_add_executor_job(self._worker.join)

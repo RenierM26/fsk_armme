@@ -22,7 +22,7 @@
       },
       "reauth_confirm": {
         "title": "Reauthenticate ArmME",
-        "description": "Update the credentials used to connect to ArmME.",
+        "description": "Update your ArmME credentials. On MQTT entries only, leave the panel code blank to use communicator diagnostics without a panel session.",
         "data": {
           "password": "Password",
           "panel_code": "Panel code"
@@ -30,7 +30,7 @@
       },
       "reconfigure": {
         "title": "Update ArmME credentials",
-        "description": "Enter your account password and numeric panel code. If prompted, first verify that the previous panel session has ended. Saving starts a new status read, not an alarm command.",
+        "description": "Enter your account password and numeric panel code. On MQTT entries only, leave the code blank for communicator diagnostics without a panel session. After a stopped panel session, verify it has ended before providing a code. Saving starts monitoring, not an alarm command.",
         "data": {
           "password": "Password",
           "panel_code": "Panel code",
@@ -50,12 +50,20 @@
         "data": {
           "device_id": "Alarm panel"
         }
+      },
+      "mqtt_device": {
+        "title": "Monitor {device} over ArmME MQTT",
+        "description": "Read-only monitoring via ArmME’s cloud broker. Leave the code blank for communicator diagnostics only. Entering a code starts a panel session and resends the code about every 170 seconds for partition and zone updates. No controls are enabled. The optional SIM suffix can appear in history.",
+        "data": {
+          "panel_code": "Panel code for live panel monitoring (optional)",
+          "include_sim_suffix": "Show the last four SIM card digits"
+        }
       }
     },
     "error": {
       "invalid_auth": "Authentication failed. Check your email and password.",
       "cannot_connect": "Unable to connect to ArmME. Try again later.",
-      "no_devices": "No enabled HTTPS panels were found for this account.",
+      "no_devices": "No enabled HTTPS panels or compatible ArmME MQTT devices were found.",
       "device_missing": "The configured panel is missing, disabled or no longer matches this account.",
       "invalid_code": "Enter the numeric panel code using digits 0–9.",
       "confirmation_required": "Check the previous session before continuing.",
@@ -81,13 +89,22 @@
           "read_only": "Read-only mode",
           "session_timeout": "Confirmed session timeout",
           "communicator_interval": "Communicator refresh interval (seconds)",
+          "wifi_diagnostics": "Wi-Fi diagnostics",
           "extra_partitions": "Additional partitions to monitor"
         },
         "data_description": {
           "read_only": "Block all arm, disarm and bypass commands. Monitoring still uses your saved panel code.",
           "session_timeout": "Choose 30 seconds only if that expiry is confirmed for your panel. Custom numbers are whole minutes (5–1440). After the wait, Home Assistant uses the saved code to check status, never to repeat a command. If unsure, keep manual recovery.",
           "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
+          "wifi_diagnostics": "Check the router and server link every five minutes. Signal bars require a scan every fifteen minutes. Address modes can store the local IP address, gateway and subnet mask in Home Assistant history.",
           "extra_partitions": "Adds read-only zone sensors. Selecting the primary partition here has no effect."
+        }
+      },
+      "init_mqtt": {
+        "title": "ArmME MQTT diagnostics",
+        "description": "Only the last four digits can be shown. Home Assistant may store them in history. Changing this option restarts monitoring. Use Reconfigure to change the password or panel code.",
+        "data": {
+          "include_sim_suffix": "Show the last four SIM card digits"
         }
       }
     },
@@ -104,6 +121,15 @@
     }
   },
   "selector": {
+    "wifi_diagnostics": {
+      "options": {
+        "off": "Off",
+        "status": "Status only (no scan)",
+        "signal": "Status and signal bars (includes scan)",
+        "network": "Status and IP details (no scan)",
+        "full": "Status, IP details and signal bars (includes scan)"
+      }
+    },
     "session_timeout": {
       "options": {
         "0": "Manual recovery",
@@ -118,6 +144,15 @@
   },
   "entity": {
     "sensor": {
+      "active_path": {
+        "name": "Active communication path",
+        "state": {
+          "wifi": "Wi-Fi"
+        }
+      },
+      "wifi_signal": {
+        "name": "Wi-Fi signal"
+      },
       "system_voltage": {
         "name": "System voltage"
       },
@@ -129,6 +164,33 @@
       },
       "signal_sim2": {
         "name": "SIM 2 signal"
+      },
+      "local_ip": {
+        "name": "Local IP address"
+      },
+      "gateway_ip": {
+        "name": "Gateway IP address"
+      },
+      "netmask": {
+        "name": "Subnet mask"
+      },
+      "gsm_carrier": {
+        "name": "Cellular carrier"
+      },
+      "gsm_carrier_mode": {
+        "name": "Cellular network mode"
+      },
+      "gsm_firmware_version": {
+        "name": "Modem firmware"
+      },
+      "gsm_signal_strength": {
+        "name": "Cellular signal (raw)"
+      },
+      "sim_last_four": {
+        "name": "SIM card ending"
+      },
+      "active_link": {
+        "name": "Last reported link code"
       }
     },
     "switch": {
@@ -137,6 +199,21 @@
       }
     },
     "binary_sensor": {
+      "wifi_supported": {
+        "name": "Wi-Fi supported"
+      },
+      "wifi_enabled": {
+        "name": "Wi-Fi enabled"
+      },
+      "wifi_router": {
+        "name": "Wi-Fi router connection"
+      },
+      "wifi_server": {
+        "name": "Wi-Fi server link"
+      },
+      "sigfox_enabled": {
+        "name": "Sigfox enabled"
+      },
       "ac_fail": {
         "name": "{name} AC failure"
       },
@@ -196,6 +273,14 @@
       },
       "com_output": {
         "name": "Communicator output {name}"
+      },
+      "mqtt_zone": {
+        "name": "Zone {number}"
+      }
+    },
+    "alarm_control_panel": {
+      "mqtt_partition": {
+        "name": "Partition {number}"
       }
     }
   },
@@ -247,6 +332,9 @@
     },
     "invalid_profile": {
       "message": "Choose a stay profile supported by this panel."
+    },
+    "mqtt_stopped": {
+      "message": "ArmME MQTT monitoring stopped. Verify the device, credentials and access. If a code was used, check that the session ended before reconfiguring."
     }
   },
   "issues": {
@@ -273,6 +361,10 @@
     "open_rejected": {
       "title": "Check ArmME panel access for {entry}",
       "description": "The panel refused the saved code or access. Check your code and permissions, then use **Settings → Devices & services → FSK ArmME (MiFalcon) → Reconfigure**. Automatic attempts have stopped."
+    },
+    "mqtt_stopped": {
+      "title": "ArmME MQTT monitoring stopped for {entry}",
+      "description": "Verify the device, account and connection. For communicator-only monitoring, reload the entry. If a panel code was used, check that the previous session ended and use **Reconfigure** to enter your password and code again. Leave the code blank for communicator diagnostics only. No alarm command was sent."
     }
   },
   "services": {
