@@ -5,7 +5,11 @@ import probatio
 from homeassistant.components.alarm_control_panel import AlarmControlPanelEntityFeature
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryError
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryError,
+    ConfigEntryNotReady,
+)
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_register_platform_entity_service
 from homeassistant.helpers.typing import ConfigType
@@ -13,7 +17,12 @@ from homeassistant.helpers.typing import ConfigType
 from .api import whole_number
 from .const import DOMAIN, PLATFORMS
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
-from .session_recovery import async_clear_block, async_report_block, blocked_reason
+from .session_recovery import (
+    async_clear_block,
+    async_report_block,
+    async_retry_after,
+    blocked_reason,
+)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -43,13 +52,36 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
     """Authenticate and obtain a complete first snapshot before adding entities."""
     if reason := blocked_reason(entry):
-        async_report_block(hass, entry, reason)
-        raise ConfigEntryError(translation_domain=DOMAIN, translation_key=reason)
-    coordinator = ArmmeDataUpdateCoordinator(hass, entry)
-    await coordinator.async_config_entry_first_refresh()
+        delay = async_retry_after(hass, entry)
+        if delay is None or delay > 0:
+            async_report_block(hass, entry, reason)
+        if delay is None:
+            raise ConfigEntryError(translation_domain=DOMAIN, translation_key=reason)
+        if delay > 0:
+            raise ConfigEntryNotReady(
+                translation_domain=DOMAIN, translation_key=reason, retry_after=delay
+            )
+    try:
+        coordinator = ArmmeDataUpdateCoordinator(hass, entry, recovering=bool(reason))
+        await coordinator.async_config_entry_first_refresh()
+    except (ConfigEntryError, ConfigEntryAuthFailed, ConfigEntryNotReady) as err:
+        # Only NotReady schedules another setup. Preserve a new code refusal
+        # and avoid flashing a pending notice on every failed manual reload.
+        if reason == "session_retry" and blocked_reason(entry) == reason:
+            if isinstance(err, ConfigEntryAuthFailed):
+                reason = "session_reauth"
+            elif isinstance(err, ConfigEntryError):
+                reason = "session_verification_failed"
+            async_report_block(hass, entry, reason)
+        raise
     async_clear_block(hass, entry)
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
+    """Discard the wait and notice when the user removes the panel."""
+    async_clear_block(hass, entry)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:

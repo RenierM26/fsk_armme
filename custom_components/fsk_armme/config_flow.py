@@ -52,21 +52,25 @@ from .const import (
     CONF_PENDING_ASSIGNMENT,
     CONF_READ_ONLY,
     CONF_SESSION_ENDED,
+    CONF_SESSION_TIMEOUT,
     CONF_SESSION_UNCONFIRMED,
     CONF_UPDATE_INTERVAL,
     DEFAULT_PARTITION,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MIN_UPDATE_INTERVAL,
+    SESSION_TIMEOUT_30S,
 )
 from .coordinator import ArmmeConfigEntry
-from .session_recovery import require_credentials
+from .session_recovery import require_credentials, timeout_seconds
 
 _SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 _DEFAULT_SECONDS = int(DEFAULT_UPDATE_INTERVAL.total_seconds())
 _DEFAULT_COM = int(COMMUNICATOR_INTERVAL.total_seconds())
 # Fall back to a validated number rather than building an unbounded list.
 _MAX_CHOICES = 256
+# Even an empty or malformed stored marker requires explicit confirmation.
+_NO_SESSION = object()
 
 
 def _partition_choices(count: int, names: Mapping[str, str]) -> list[SelectOptionDict]:
@@ -123,7 +127,7 @@ async def _async_targets(
     if capability.device_type_id != device.device_type_id:
         raise ArmMERequestError("Unexpected device type")
     device, names = await async_get_panel_metadata(
-        client, device, verify=True, numeric_fallback=initial_partition is not None
+        client, device, verify_id=True, numeric_fallback=initial_partition is not None
     )
     return _Targets(device, capability.partitions, names)
 
@@ -155,7 +159,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
     _username = ""
     _password = ""
-    _recovery_guard: object = None
+    _recovery_guard: object = _NO_SESSION
     _rejected_guard: object = None
     _devices: dict[str, DeviceSummary]
     _client: AsyncArmMEClient
@@ -275,8 +279,10 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             if self._metadata_pending and device.has_partition_access(target):
                 return None
             return "cannot_verify_partition"
-        if fresh.device.device_type_id != device.device_type_id or (
-            self._limit and not fresh.limit
+        if (
+            fresh.names.invalid_fields
+            or fresh.device.device_type_id != device.device_type_id
+            or (self._limit and not fresh.limit)
         ):
             return "cannot_verify_partition"
         choices = fresh.choices
@@ -393,9 +399,11 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         """Update credentials without changing the configured panel."""
         entry = self._get_reconfigure_entry()
         if user_input is None:
-            self._recovery_guard = entry.data.get(CONF_SESSION_UNCONFIRMED)
+            self._recovery_guard = entry.data.get(CONF_SESSION_UNCONFIRMED, _NO_SESSION)
             self._rejected_guard = entry.data.get(CONF_OPEN_REJECTED)
-            if self._recovery_guard and not require_credentials(entry):
+            if self._recovery_guard is not _NO_SESSION and not require_credentials(
+                entry
+            ):
                 return await self.async_step_confirm_session()
         return await self._credentials(entry, "reconfigure", user_input)
 
@@ -405,7 +413,8 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Apply credentials and confirmation together, never to a newer incident."""
         if (
-            entry.data.get(CONF_SESSION_UNCONFIRMED) != self._recovery_guard
+            entry.data.get(CONF_SESSION_UNCONFIRMED, _NO_SESSION)
+            != self._recovery_guard
             or entry.data.get(CONF_OPEN_REJECTED) != self._rejected_guard
         ):
             return self.async_abort(reason="session_changed")
@@ -419,7 +428,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Allow an optional code change for a recent failure without a rejection."""
         entry = self._get_reconfigure_entry()
-        if not self._recovery_guard or require_credentials(entry):
+        if self._recovery_guard is _NO_SESSION or require_credentials(entry):
             return self.async_abort(reason="session_changed")
         errors = {}
         if user_input is not None:
@@ -473,12 +482,15 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
             probatio.Required(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
         }
-        if self._recovery_guard:
+        if self._recovery_guard is not _NO_SESSION:
             fields[probatio.Required(CONF_SESSION_ENDED, default=False)] = bool
         if user_input is not None:
             password = user_input[CONF_PASSWORD]
             code = user_input[CONF_PANEL_CODE]
-            if self._recovery_guard and user_input.get(CONF_SESSION_ENDED) is not True:
+            if (
+                self._recovery_guard is not _NO_SESSION
+                and user_input.get(CONF_SESSION_ENDED) is not True
+            ):
                 errors[CONF_SESSION_ENDED] = "confirmation_required"
             elif not valid_panel_code(code):
                 errors[CONF_PANEL_CODE] = "invalid_code"
@@ -548,6 +560,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         seconds = entry.options.get(CONF_UPDATE_INTERVAL, _DEFAULT_SECONDS)
         com = entry.options.get(CONF_COM_INTERVAL, _DEFAULT_COM)
         read_only = entry.options.get(CONF_READ_ONLY, False) is not False
+        timeout = entry.options.get(CONF_SESSION_TIMEOUT, 0)
         saved_extra = entry.options.get(CONF_EXTRA_PARTITIONS, [])
         extra = saved_extra
         state = entry.state
@@ -587,6 +600,9 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             target = partition_number(user_input[CONF_PARTITION], limit)
             interval = whole_number(user_input[CONF_UPDATE_INTERVAL])
             cache = whole_number(user_input[CONF_COM_INTERVAL])
+            timeout = user_input[CONF_SESSION_TIMEOUT]
+            if timeout != SESSION_TIMEOUT_30S:
+                timeout = whole_number(timeout)
             read_only = user_input[CONF_READ_ONLY]
             if target is None:
                 errors[CONF_PARTITION] = "invalid_partition"
@@ -599,6 +615,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 errors[CONF_UPDATE_INTERVAL] = "interval_too_short"
             elif cache is None or not 0 <= cache <= 86400:
                 errors[CONF_COM_INTERVAL] = "invalid_communicator_interval"
+            elif timeout != 0 and not timeout_seconds(timeout):
+                errors[CONF_SESSION_TIMEOUT] = "invalid_session_timeout"
             elif target != current or any(
                 n != target and n not in saved_extra for n in extra
             ):
@@ -628,6 +646,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     # The panel identity is verified independently of whether
                     # this account can select the requested partitions.
                     async_bind_serial(self.hass, entry, fresh.device)
+                    if fresh.names.invalid_fields:
+                        fresh = None
                 if (
                     fresh is None
                     or not fresh.limit
@@ -660,6 +680,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                         CONF_PARTITION: target,
                         CONF_UPDATE_INTERVAL: interval,
                         CONF_COM_INTERVAL: cache,
+                        CONF_SESSION_TIMEOUT: timeout,
                         CONF_READ_ONLY: read_only,
                         CONF_EXTRA_PARTITIONS: [n for n in extra if n != target],
                     },
@@ -685,6 +706,16 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 str
             ),
             probatio.Required(CONF_READ_ONLY, default=read_only): bool,
+            probatio.Required(
+                CONF_SESSION_TIMEOUT, default=str(timeout or 0)
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=["0", SESSION_TIMEOUT_30S, "5", "10", "15", "30", "60"],
+                    mode=SelectSelectorMode.DROPDOWN,
+                    translation_key=CONF_SESSION_TIMEOUT,
+                    custom_value=True,
+                )
+            ),
         }
         if accessible:
             extras = [o for o in choices if int(o["value"]) in accessible]

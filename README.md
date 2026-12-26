@@ -17,8 +17,8 @@ panel with HTTPS support. MQTT-only panels are not supported.
 **Upgrading from 0.3.0 or 0.2.0?** [Update the integration](#installation-and-upgrades)
 and keep your existing entry. User calls to the [numbered stay profile
 action](#numbered-stay-profiles) now require administrator access.
-Standard alarm permissions are unchanged. A previously blocked session
-still needs [manual confirmation](#session-recovery).
+Standard alarm permissions are unchanged. Updating alone does not clear
+a [blocked session](#session-recovery).
 
 Upgrading from **Armme(Beta)**? Read the
 [breaking changes](#breaking-changes-for-existing-installations) first.
@@ -104,6 +104,9 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   entire entry. It also applies to automations and the stay-profile action.
   It does not cancel a command already in progress. Monitoring still opens
   sessions using the saved code. This option is also available during setup.
+- **Confirmed session timeout** defaults to **Manual recovery**.
+  Choose **30 seconds** or a longer timeout only if you know the maximum
+  session lifetime for this panel. See [Session recovery](#session-recovery).
 - **Polling interval** is 30 seconds by default. New intervals must be
   15–86400 seconds. You can keep a longer interval from 0.2.0 when saving
   other settings. Each extra partition adds one sequential panel session
@@ -251,16 +254,53 @@ poll stops rather than mixing reports from different sets of partitions.
 
 **Open or Close was unconfirmed.** If a request may have arrived but its
 reply was lost, or an open session could not be closed, the integration
-blocks new sessions, even across reloads and restarts. A runtime failure
-appears as a setup error after five minutes. That timer does not contact
-the panel or prove that the old session expired. Existing blocks from
-0.2.0 do not record whether Open was sent and still need confirmation:
+blocks new sessions, even across reloads and restarts. **By default**
+a runtime failure appears as a setup error after five minutes. That timer
+does not contact the panel or prove that the old session expired.
+
+**Manual recovery (default).** If a session was already blocked before
+the upgrade, confirm it manually once. Versions 0.2.0 and 0.3.1 wrote the
+same unversioned record, so the integration cannot tell which created it.
+Selecting a timeout cannot clear an old, incomplete or unrecognized record.
+
+To recover manually:
 
 1. Verify independently that the previous session ended. **If you cannot
    verify this, leave the session blocked.**
 2. Go to **Settings → Devices & services → FSK ArmME (MiFalcon) → Reconfigure**.
    Confirm the session ended and correct the code if needed. A reload or
    account reauthentication is not confirmation.
+
+**Automatic status recovery (opt-in).** Under **Settings → Devices &
+services → FSK ArmME (MiFalcon) → Configure → Confirmed session timeout**,
+choose **30 seconds** if you have confirmed that a disconnected session on
+your panel always expires within that time, even if the Open or Close
+response was lost. This is separate from the normal polling interval.
+For longer timeouts choose a preset or enter whole minutes (5–1440),
+rounding up. A bare **30** means **30 minutes**, not 30 seconds.
+
+Waiting too little could overlap sessions. If you do not know the maximum
+lifetime, leave **Manual recovery** selected and check with your provider.
+A successful login or a working mobile app does not prove closure.
+
+Only new, versioned session records qualify. A full wait starts on first
+enabling recovery for such a record, after every new uncertain session and
+after a Home Assistant restart. Reloading an entry cannot skip the wait. Home
+Assistant's setup backoff may extend it. Select **Manual recovery** to
+cancel a pending automatic check.
+
+Home Assistant then signs in, verifies the panel and primary partition,
+and uses the saved code for **one fresh primary status read**. A successful
+read and confirmed Close clear the Repair. Additional partitions resume on
+the next regular poll. No arm, disarm or bypass command is ever replayed.
+If an earlier command may have reached the panel, check the actual state
+before deciding whether to send a new one.
+
+**If recovery stops**, check the Repair. A temporary outage leaves the
+automatic check pending. If verification fails, check the original panel,
+its labels and primary partition access in ArmME, then reload the entry.
+A verified serial stays bound even if an optional label is malformed.
+If authentication fails, follow the reauthentication prompt instead.
 
 **Open was explicitly refused.** Automatic attempts with the saved code stop,
 including when Open was part of an arm or bypass command. Check the code

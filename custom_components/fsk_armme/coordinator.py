@@ -57,12 +57,13 @@ from .const import (
     CONF_PANEL_CODE,
     CONF_PENDING_ASSIGNMENT,
     CONF_READ_ONLY,
+    CONF_SESSION_UNCONFIRMED,
     CONF_UPDATE_INTERVAL,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MIN_UPDATE_INTERVAL,
 )
-from .session_recovery import blocked_reason, defer_session
+from .session_recovery import async_retry_after, blocked_reason, defer_session
 from .transport import PanelTransport
 
 _LOGGER = logging.getLogger(__name__)
@@ -83,7 +84,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     names: DeviceConfigNames
     capability: DeviceCapability
 
-    def __init__(self, hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
+    def __init__(
+        self, hass: HomeAssistant, entry: ArmmeConfigEntry, *, recovering: bool = False
+    ) -> None:
         """Reuse v1 option keys and the partition fallback used by older entries."""
         seconds = entry.options.get(
             CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL.total_seconds()
@@ -99,6 +102,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             always_update=True,
         )
         self.entry = entry
+        self._recovering = recovering
         if (partition := configured_partition(entry)) is None:
             raise ConfigEntryError(
                 translation_domain=DOMAIN, translation_key="invalid_partition"
@@ -165,11 +169,18 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     session=self._transport.session,
                 )
                 await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
-            device, names = await async_get_bound_panel(client, self.entry)
+            device, names = await async_get_bound_panel(
+                client, self.entry, verify_id=self._recovering
+            )
             # The identity is verified even if capability or access checks fail.
             check_entry()
             async_bind_serial(self.hass, self.entry, device)
             data = self.entry.data
+            if self._recovering and names.invalid_fields:
+                # A malformed optional name cannot undo the verified identity.
+                raise ConfigEntryError(
+                    translation_domain=DOMAIN, translation_key="invalid_labels"
+                )
             if recheck_access:
                 # A later poll can retry with this login after a capability outage.
                 self._entry_data = data
@@ -190,8 +201,12 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key="bad_capability"
             )
+        if self._recovering and not capability.partitions:
+            raise UpdateFailed(
+                translation_domain=DOMAIN, translation_key="bad_capability"
+            )
         if (capability.partitions and self.partition > capability.partitions) or (
-            data.get(CONF_PENDING_ASSIGNMENT)
+            (self._recovering or data.get(CONF_PENDING_ASSIGNMENT))
             and not device.has_partition_access(self.partition)
         ):
             raise ConfigEntryError(
@@ -296,7 +311,17 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         async with self._transaction:
             if self._closing:
                 raise UpdateFailed("Entry unloading")
-            if reason := blocked_reason(self.entry):
+            if self._recovering:
+                # Only the replacement setup may probe. Recheck after login and
+                # discovery, which can yield to a credential or options change.
+                if (
+                    self.entry.state is not ConfigEntryState.SETUP_IN_PROGRESS
+                    or self.entry.data is not self._entry_data
+                    or self.entry.options is not self._entry_options
+                    or async_retry_after(self.hass, self.entry) != 0
+                ):
+                    raise UpdateFailed("Entry changing")
+            elif reason := blocked_reason(self.entry):
                 raise UpdateFailedUnreachable(
                     translation_domain=DOMAIN, translation_key=reason
                 )
@@ -312,7 +337,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             pin = self.entry.data[CONF_PANEL_CODE]
             try:
                 extra: dict[int, tuple[ZoneStatus, ...]] = {}
-                for number in self.extra_partitions:
+                # Probe the primary once. Extras resume on the next normal poll.
+                for number in () if self._recovering else self.extra_partitions:
                     # Each SDK read owns a full session. Never overlap, reuse or
                     # retry it. An uncertain session or refused PIN stops the batch.
                     try:
@@ -352,8 +378,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 primary = await self.client.read_snapshot(
                     self.device, pin, partition=self.partition
                 )
-                if self._entry_data.get(CONF_PENDING_ASSIGNMENT):
-                    self._confirm_assignment()
+                if self._recovering and not primary.partition_available:
+                    raise UpdateFailed(
+                        translation_domain=DOMAIN,
+                        translation_key="unavailable",
+                    )
+                if self._recovering or self._entry_data.get(CONF_PENDING_ASSIGNMENT):
+                    self._confirm_setup()
                 self.extra_zones = extra
                 self._schedule_access_recheck(primary)
                 self._check_entity_labels()
@@ -374,9 +405,14 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     self._record_open_rejection(pin)
                     key = "open_rejected"
                 else:
-                    defer_session(self.hass, self.entry)
-                    key = "session"
+                    key = defer_session(self.hass, self.entry)
                 if self.entry.state is ConfigEntryState.SETUP_IN_PROGRESS:
+                    if (delay := async_retry_after(self.hass, self.entry)) is not None:
+                        raise UpdateFailedUnreachable(
+                            translation_domain=DOMAIN,
+                            translation_key=key,
+                            retry_after=delay,
+                        ) from None
                     raise ConfigEntryError(
                         translation_domain=DOMAIN, translation_key=key
                     ) from None
@@ -394,15 +430,18 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 return primary
 
     @callback
-    def _confirm_assignment(self) -> None:
-        """End deferred enrollment only after a successful read of that target."""
+    def _confirm_setup(self) -> None:
+        """Finish enrollment or recovery only after the SDK confirmed Close."""
         if (
             self.entry.data is not self._entry_data
             or self.entry.options is not self._entry_options
         ):
             raise UpdateFailed("Entry changing")
         data = dict(self._entry_data)
-        del data[CONF_PENDING_ASSIGNMENT]
+        data.pop(CONF_PENDING_ASSIGNMENT, None)
+        if self._recovering:
+            del data[CONF_SESSION_UNCONFIRMED]
+            self._recovering = False
         self.hass.config_entries.async_update_entry(self.entry, data=data)
         self._entry_data = self.entry.data
 
@@ -536,7 +575,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         device_id = self.device.device_id
         capability = await self.client.get_device_capability(device_id)
         device, names = await async_get_bound_panel(
-            self.client, self.entry, verify=True
+            self.client, self.entry, verify_id=True
         )
         self._check_command_entry()
         if (
@@ -550,7 +589,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             async_bind_serial(self.hass, self.entry, device)
             raise PanelIdentityError("Changed control identity")
         if (
-            device.name != self.device.name
+            names.invalid_fields
+            or device.name != self.device.name
             or names.partition_names != self.names.partition_names
             or names.zone_names != self.names.zone_names
         ):
@@ -618,8 +658,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             except ArmMERequestError as err:
                 # A write may have reached the panel. Do not present old data as current.
                 if isinstance(err, PanelSessionError):
-                    defer_session(self.hass, self.entry)
-                    key = "session"
+                    key = defer_session(self.hass, self.entry)
                 else:
                     # Capability lookup and token renewal can fail before Open.
                     # Do not infer that a command was unsent from a generic error.

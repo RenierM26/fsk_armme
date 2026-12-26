@@ -18,8 +18,10 @@ CONF_READ_ONLY = "read_only"
 CONF_COM_INTERVAL = "communicator_interval"
 CONF_SESSION_UNCONFIRMED = "session_unconfirmed"
 CONF_SESSION_ENDED = "session_ended"
+CONF_SESSION_TIMEOUT = "session_timeout"
 CONF_OPEN_REJECTED = "open_rejected"
 
+SESSION_TIMEOUT_30S = "30s"
 DEFAULT_PARTITION = 1
 DEFAULT_UPDATE_INTERVAL = timedelta(seconds=30)
 MIN_UPDATE_INTERVAL = timedelta(seconds=15)
