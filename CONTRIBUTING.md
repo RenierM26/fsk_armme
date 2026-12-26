@@ -7,10 +7,10 @@ handles the cloud protocol and command verification.
 ## Local checks
 
 From the repository root, use Python 3.14 in a fresh virtual environment.
-The dependencies install from PyPI. Tests run the integration and the
+Released dependencies install from PyPI. A PR preview may pin a verified SDK archive. Tests run the integration and the
 installed SDK against the **loopback simulator** in
 [`tests/conftest.py`](tests/conftest.py). No cloud login, real panel or
-Home Assistant configuration is needed.
+Home Assistant configuration is needed. MQTT tests replace only the Paho network client, not the SDK decoder or Home Assistant lifecycle.
 
 ```bash
 python3.14 -m venv .venv
@@ -64,7 +64,7 @@ HACS validation.
 
 1. Match the Core minimum in [hacs.json](hacs.json) to the lower bound in
    [requirements-test.txt](requirements-test.txt). Match the exact published
-   `pyfskelec[async]` pin there to the
+   `pyfskelec[async,mqtt]` pin there to the
    [manifest](custom_components/fsk_armme/manifest.json). Do not ship a
    preview archive or branch reference.
 2. Update the manifest version and move the unreleased notes into a dated

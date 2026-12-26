@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add [read-only cloud MQTT monitoring](README.md#armme-mqtt) for explicitly
+  non-REST devices. The default requires no panel code. Opt in to panel
+  monitoring for partition states and panel-wide zone activity. A failed
+  PIN session blocks unattended reconnect until reconfigured.
+- Report cellular and Wi-Fi link data and firmware from MQTT. The optional
+  masked SIM suffix is off by default. Never infer an active SIM.
+- Add opt-in local IPv4, gateway and netmask sensors to HTTPS monitoring,
+  with or without signal scans. Addresses and SIM suffixes can be recorded
+  in Home Assistant history when enabled.
+
 - Add optional [Wi-Fi diagnostics](README.md#monitoring-options). **Status only**
   distinguishes router and server connections, reports Wi-Fi as the indicated
   path only with a confirmed server link, and shows Wi-Fi support, Wi-Fi

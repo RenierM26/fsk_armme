@@ -6,14 +6,21 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
 from .coordinator import ArmmeConfigEntry
+from .mqtt import MqttEntry, is_mqtt
 
 
 async def async_get_config_entry_diagnostics(
-    hass: HomeAssistant, entry: ArmmeConfigEntry
+    hass: HomeAssistant, entry: ArmmeConfigEntry | MqttEntry
 ) -> dict[str, Any]:
     """Report support and connectivity, never the raw entry or a panel snapshot."""
     if entry.state is not ConfigEntryState.LOADED:
         return {"entry_state": entry.state.value}
+    if is_mqtt(entry):
+        return {
+            "transport": "mqtt",
+            "read_only": True,
+            "last_update_success": entry.runtime_data.last_update_success,
+        }
     coordinator = entry.runtime_data
     capability = coordinator.capability
     return {

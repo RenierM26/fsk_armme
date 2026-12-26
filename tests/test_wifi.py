@@ -7,6 +7,7 @@ import pytest
 from custom_components.fsk_armme import session_recovery, wifi
 from custom_components.fsk_armme.const import CONF_SESSION_UNCONFIRMED, DOMAIN
 from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
+from custom_components.fsk_armme.diagnostics import async_get_config_entry_diagnostics
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -228,3 +229,50 @@ async def test_no_wifi_publication_before_close(
         panel.resume.set()
         await poll
     assert reading(hass, "wifi_signal") == "3"
+
+
+@pytest.mark.parametrize("mode", ["network", "full"])
+async def test_wifi_addresses_follow_status_not_scans(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    radio: RecoveryClock,
+    mode: str,
+) -> None:
+    """Do not add sessions, leak addresses to diagnostics or reuse stale readings."""
+    panel.fail["GetConnectionInfo"] = (
+        200,
+        {
+            "LocalIP": "192.0.2.10",
+            "GatewayIP": "192.0.2.1",
+            "Netmask": "255.255.255.0",
+        },
+    )
+    panel.calls.clear()
+    await configure(hass, entry, wifi_diagnostics=mode)
+    assert (
+        panel.calls["GetConnectionInfo"]
+        == panel.calls["Open"]
+        == panel.calls["Close"]
+        == 1
+    )
+    assert panel.calls["Scan"] == (1 if mode == "full" else 0)
+    assert reading(hass, "local_ip") == "192.0.2.10"
+    assert reading(hass, "gateway_ip") == "192.0.2.1"
+    assert reading(hass, "netmask") == "255.255.255.0"
+    assert "192.0.2" not in repr(await async_get_config_entry_diagnostics(hass, entry))
+    panel.fail["GetConnectionInfo"] = (503, {})
+    radio.now += 299
+    await entry.runtime_data.async_refresh()
+    assert reading(hass, "local_ip") == "192.0.2.10"
+    assert panel.calls["GetConnectionInfo"] == 1
+    radio.now += 1
+    await entry.runtime_data.async_refresh()
+    assert panel.calls["GetConnectionInfo"] == 2
+    assert reading(hass, "local_ip") == "unavailable"
+    assert reading(hass, "active_path") == "wifi"
+    if mode == "full":
+        assert reading(hass, "wifi_signal") == "2"
+    radio.now += 600
+    await entry.runtime_data.async_refresh()
+    assert panel.calls["Scan"] == (2 if mode == "full" else 0)

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import math
 
 from pyfskelec.async_client import MonitoringSnapshot
+from pyfskelec.mqtt import MqttCommunicatorStatus
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -17,7 +18,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
-from .entity import ArmmeEntity
+from .entity import ArmmeEntity, MqttEntity
+from .mqtt import MqttCoordinator, MqttEntry, is_mqtt
 
 PARALLEL_UPDATES = 0
 
@@ -93,17 +95,41 @@ _WIFI_SIGNAL = ArmmeSensorDescription(
 )
 
 
+_NETWORK = (
+    ArmmeSensorDescription(
+        key="local_ip",
+        translation_key="local_ip",
+        value=lambda data: data.wifi.local_ip if data.wifi else None,
+    ),
+    ArmmeSensorDescription(
+        key="gateway_ip",
+        translation_key="gateway_ip",
+        value=lambda data: data.wifi.gateway_ip if data.wifi else None,
+    ),
+    ArmmeSensorDescription(
+        key="netmask",
+        translation_key="netmask",
+        value=lambda data: data.wifi.netmask if data.wifi else None,
+    ),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ArmmeConfigEntry,
+    entry: ArmmeConfigEntry | MqttEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Retain all four v1 diagnostic IDs even if a value is temporarily absent."""
+    if is_mqtt(entry):
+        _setup_mqtt(entry.runtime_data, async_add_entities)
+        return
     coordinator = entry.runtime_data
     sensors = [ArmmeSensor(coordinator, description) for description in SENSORS]
-    if coordinator.wifi.mode in ("status", "signal"):
+    if coordinator.wifi.enabled:
         sensors.append(ArmmeSensor(coordinator, _ACTIVE_PATH))
-    if coordinator.wifi.mode == "signal":
+    if coordinator.wifi.mode in ("network", "full"):
+        sensors.extend(ArmmeSensor(coordinator, item) for item in _NETWORK)
+    if coordinator.wifi.mode in ("signal", "full"):
         sensors.append(ArmmeSensor(coordinator, _WIFI_SIGNAL))
     async_add_entities(sensors)
 
@@ -131,3 +157,53 @@ class ArmmeSensor(ArmmeEntity, SensorEntity):
     def native_value(self) -> float | str | None:
         """Read the diagnostic value from the current snapshot."""
         return self.entity_description.value(self.coordinator.data)
+
+
+_MQTT_VALUES: dict[str, Callable[[MqttCommunicatorStatus], str | int | None]] = {
+    "gsm_carrier": lambda com: com.gsm_carrier,
+    "gsm_carrier_mode": lambda com: com.gsm_carrier_mode,
+    "gsm_signal_strength": lambda com: com.gsm_signal_strength,
+    "gsm_firmware_version": lambda com: com.gsm_firmware_version,
+    "com_version": lambda com: com.firmware_version,
+    "active_link": lambda com: com.active_link,
+    "active_path": lambda com: com.active_path,
+    "sim_last_four": lambda com: (
+        f"••••{com.sim_last_four}" if com.sim_last_four else None
+    ),
+}
+
+
+def _setup_mqtt(coordinator: MqttCoordinator, add: AddEntitiesCallback) -> None:
+    add(
+        MqttRadioSensor(coordinator, key)
+        for key in _MQTT_VALUES
+        if key != "sim_last_four" or coordinator.include_suffix
+    )
+
+
+class MqttRadioSensor(MqttEntity, SensorEntity):
+    """Raw GSM units and the last link code remain distinct from a known path."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: MqttCoordinator, key: str) -> None:
+        """Do not publish a missing diagnostic as zero or guess units."""
+        super().__init__(coordinator, key)
+        self._attr_translation_key = key
+        self._read = _MQTT_VALUES[key]
+        if key == "active_path":
+            self._attr_device_class = SensorDeviceClass.ENUM
+            self._attr_options = ["wifi"]
+
+    @property
+    def native_value(self) -> str | int | None:
+        """Limit untrusted provider strings to a valid Home Assistant state."""
+        value = self._read(self.coordinator.data.communicator)
+        if isinstance(value, str) and (not value.strip() or len(value) > 255):
+            return None
+        return value
+
+    @property
+    def available(self) -> bool:
+        """An unconfirmed route stays unavailable."""
+        return super().available and self.native_value is not None

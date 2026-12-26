@@ -5,14 +5,17 @@
 
 Arm and disarm individual partitions, check zone activity and manage zone
 bypass on FSK Electronics ArmME (MiFalcon) alarm panels. This unofficial
-integration connects to the ArmME cloud over HTTPS using
-[pyfskelec](https://github.com/RenierM26/pyfskelec). No MQTT broker is needed.
+integration connects to the ArmME cloud via
+[pyfskelec](https://github.com/RenierM26/pyfskelec). HTTPS supports polling
+and controls. The preview also supports [read-only ArmME MQTT](#armme-mqtt)
+for compatible devices. Neither mode requires a local broker.
 
 [![Open FSK ArmME in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=RenierM26&repository=fsk_armme&category=integration)
 
 **[Release 0.4.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.4.0)**
 requires **Home Assistant Core 2026.12.3 or later** and an enabled ArmME
-panel with HTTPS support. MQTT-only panels are not supported.
+panel with HTTPS support. The MQTT and network diagnostics below require
+the PR preview, not release 0.4.0.
 
 **Upgrading to 0.4.0?** [Update the integration](#installation-and-upgrades)
 and keep your existing entry. [Automatic status recovery](#session-recovery)
@@ -62,14 +65,15 @@ Choose **one** installation method:
   Don't mix files from different versions.
 
 Home Assistant installs [pyfskelec](https://pypi.org/project/pyfskelec/)
-with async support automatically. Release 0.4.0 uses SDK 0.3.6. The Wi-Fi
-preview uses a pinned SDK test archive instead. When upgrading from a PR
+automatically. Release 0.4.0 uses SDK 0.3.6. This preview uses a pinned
+SDK test archive with the async and MQTT extras instead. When upgrading from a PR
 preview, replace the entire component and restart Home Assistant. No manual
 SDK update is needed.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
-and sign in with your ArmME account. Select the panel, enter its numeric
+and sign in with your ArmME account. Select the device. For a device
+marked as MQTT, follow [ArmME MQTT](#armme-mqtt). For HTTPS, enter its numeric
 panel code (including leading zeroes) and choose the partition whose zones
 you want to monitor. The first poll checks panel access. Configure each
 panel only once.
@@ -80,7 +84,51 @@ Do not remove and re-add the panel. Under **Configure**, changing the selected
 partition changes which zones the existing zone entities and bypass switches
 refer to. Review any automations using them before changing partitions.
 
+## ArmME MQTT
+
+When adding a device, the integration uses the transport advertised by ArmME.
+Only an enabled device explicitly marked `IsRest=false` with an unambiguous
+decimal communicator serial can use MQTT. Account discovery is still HTTPS.
+Existing HTTPS entries do not switch transport, and MQTT is not a fallback
+when polling or Wi-Fi fails. You do not need Home Assistant’s MQTT integration.
+
+The client connects directly to ArmME’s cloud broker over authenticated,
+certificate-verified secure WebSockets, using the account login. Choose
+one of these **read-only** modes on the MQTT setup screen:
+
+- **Leave the panel code blank** for communicator diagnostics. No panel
+  topic, PIN or panel session. This is the default.
+- **Provide a numeric panel code** to also monitor partition states and zone
+  activity. This starts a panel session and resends the code to renew it
+  about every 170 seconds while connected. Only reported, accessible
+  partition numbers are shown. Zone numbers are global; they appear only
+  with panel-wide access, not for restricted accounts. No arm, disarm,
+  bypass or settings commands are sent.
+
+The first report must arrive before setup completes. The stream updates cellular
+carrier, network mode, raw signal (units unknown), modem and communicator
+firmware, Wi-Fi router and server flags and the last reported link code. The
+raw code can be older than the carrier. **Active communication path** shows
+Wi-Fi only when the same radio message reports link 1 and both Wi-Fi flags
+are true. Partial radio updates clear it. No fallback or active SIM is inferred.
+
+**Show the last four SIM card digits** is off by default. Enable at setup
+or under **Configure** to see a masked suffix if a valid ICCID is reported.
+This may be stored in Home Assistant history. The complete identifier is
+never published. A suffix is neither a unique identifier nor a slot number.
+
+A disconnect makes the entities unavailable. A connection lost after the
+first **communicator-only** reading can restart after 30 seconds with fresh
+discovery and an empty cache. Startup failures and refusals stop monitoring.
+Access is rechecked every two minutes. A failed check or changed assignment
+also stops monitoring. If a panel code was used, automatic reconnect is
+blocked after an unexpected stop. Check that the session ended, then use
+**Reconfigure** to enter credentials again. Leaving the code blank switches
+to communicator-only monitoring. This is separate from HTTPS session recovery.
+
 ## Monitoring options
+
+The following polling and control options apply to **HTTPS** panels.
 
 ArmME lists partitions during setup without opening a panel session.
 The list shows the panel's names and numbers when available. If the count
@@ -127,8 +175,11 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   panel reports it. **Status and signal bars (includes scan)** also asks
   the panel to scan at most every 15 minutes. These intervals are separate
   from the communicator cache. A slower polling interval delays readings.
-  Neither mode opens extra sessions or runs Wi-Fi checks during commands
-  or session recovery.
+  **Status and IP details** adds the local IPv4 address, gateway and
+  subnet mask without a scan. **Status, IP details and signal bars** adds
+  both on their separate schedules. Address sensors can appear in history;
+  the integration omits their values from diagnostic downloads. No mode
+  opens extra sessions or runs Wi-Fi checks during commands or recovery.
 
 **Active communication path** shows **Wi-Fi** only when the panel confirms
 a server link over Wi-Fi. This does not prove other radios are idle. A router

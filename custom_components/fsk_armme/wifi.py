@@ -6,6 +6,8 @@ from time import monotonic
 from pyfskelec import WifiDiagnostics, WifiMode
 from pyfskelec.async_client import MonitoringSnapshot
 
+from .const import WIFI_MODES
+
 _STATUS_SECONDS = 5 * 60
 _SIGNAL_SECONDS = 15 * 60
 
@@ -19,14 +21,19 @@ class WifiPolling:
     _signal_due: float = 0
     _last: WifiDiagnostics | None = None
 
+    @property
+    def enabled(self) -> bool:
+        """Unknown stored options must not enable any network reads."""
+        return self.mode in WIFI_MODES and self.mode != "off"
+
     def due(self) -> WifiMode:
-        """Only an explicit signal selection may request a scan."""
+        """Request addresses and scans independently on their own schedules."""
         now = monotonic()
-        if self.mode not in ("status", "signal") or now < self._status_due:
+        if not self.enabled or now < self._status_due:
             return "off"
-        if self.mode == "signal" and now >= self._signal_due:
-            return "signal"
-        return "status"
+        if self.mode in ("signal", "full") and now >= self._signal_due:
+            return self.mode
+        return "network" if self.mode in ("network", "full") else "status"
 
     def apply(
         self, snapshot: MonitoringSnapshot, requested: WifiMode
@@ -38,7 +45,7 @@ class WifiPolling:
             current = self._last if now < self._status_due else None
         else:
             self._status_due = now + _STATUS_SECONDS
-            if requested == "signal":
+            if requested in ("signal", "full"):
                 self._signal_due = now + _SIGNAL_SECONDS
             elif (
                 current
@@ -48,7 +55,7 @@ class WifiPolling:
             ):
                 current = replace(current, signal_bars=self._last.signal_bars)
         if (
-            requested != "signal"
+            requested not in ("signal", "full")
             and current
             and now >= self._signal_due
             and current.signal_bars is not None

@@ -17,6 +17,7 @@ from homeassistant.helpers.typing import ConfigType
 from .api import whole_number
 from .const import DOMAIN, PLATFORMS
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
+from .mqtt import MqttCoordinator, MqttEntry, is_mqtt
 from .session_recovery import (
     async_clear_block,
     async_report_block,
@@ -49,8 +50,16 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
+async def async_setup_entry(
+    hass: HomeAssistant, entry: ArmmeConfigEntry | MqttEntry
+) -> None:
     """Authenticate and obtain a complete first snapshot before adding entities."""
+    if is_mqtt(entry):
+        monitor = MqttCoordinator(hass, entry)
+        await monitor.async_start()
+        entry.runtime_data = monitor
+        await hass.config_entries.async_forward_entry_setups(entry, monitor.platforms)
+        return
     if reason := blocked_reason(entry):
         delay = async_retry_after(hass, entry)
         if delay is None or delay > 0:
@@ -79,12 +88,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> Non
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
 
-async def async_remove_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
+async def async_remove_entry(
+    hass: HomeAssistant, entry: ArmmeConfigEntry | MqttEntry
+) -> None:
     """Discard the wait and notice when the user removes the panel."""
     async_clear_block(hass, entry)
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
+async def async_unload_entry(
+    hass: HomeAssistant, entry: ArmmeConfigEntry | MqttEntry
+) -> None:
     """Drain in-flight transactions before a replacement client may open the panel."""
-    await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
+    platforms = entry.runtime_data.platforms if is_mqtt(entry) else PLATFORMS
+    await hass.config_entries.async_unload_platforms_or_raise(entry, platforms)
     await entry.runtime_data.async_drain()
