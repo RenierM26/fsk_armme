@@ -64,9 +64,10 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs [pyfskelec 0.3.10](https://pypi.org/project/pyfskelec/0.3.10/)
-automatically. This version adds HTTPS panel discovery, single-session
-monitoring and verified arming for individual-status panels.
+Home Assistant installs the SDK automatically. This test build pins a
+hash-checked [pyfskelec #50](https://github.com/RenierM26/pyfskelec/pull/50)
+archive for selective zone reads. The published 0.3.10 package does not
+include this optimisation.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
@@ -158,7 +159,9 @@ manual monitoring again. There is no change to MQTT.
   partition. There's one bulk status read when supported, otherwise a status
   request per granted partition (including [individual-status panels such as
   the DSC Neo](https://github.com/RenierM26/fsk_armme/issues/19)). Zone reads
-  are still partition-specific. More partitions can increase poll duration.
+  are separate from alarm status. With assignment support, automatic
+  discovery still requests each reporting partition's zone list, even
+  between assignment checks.
   A failure never triggers a retry on another route. The diagnostics download
   shows `automatic_discovery`, counts, policy and `poll_health.last_partition_read`.
 - Hide or disable individual entities under **Settings → Devices & services →
@@ -175,10 +178,11 @@ discovery and permission checks, not on every poll. It never infers identity
 from matching values or names.
 
 - **No assignment support** (`zone_partition_status: false`): automatic
-  discovery uses the selected **primary** for zone activity and diagnostics.
-  It does not copy that list onto every alarm or assume the zones belong to
-  every partition. All granted alarms and Stay profiles remain separate.
-  Extra zone feeds explicitly saved in manual mode retain their own readings.
+  discovery requests only the selected **primary** zone list by default.
+  An eight-partition panel needs one `ZoneStatus` request per poll instead
+  of eight. All granted alarms and Stay profiles remain separate. ArmME
+  does not assume the zones belong to every partition. Extra zone feeds
+  explicitly saved in manual mode are still read while access is granted.
   If a panel has different zone lists but cannot report assignments, select
   the additional feeds in manual mode. Bypass always targets the primary.
 - An explicit exclusion suppresses the partition's zone sensors and, on the

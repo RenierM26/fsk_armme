@@ -7,9 +7,10 @@ handles the cloud protocol and command verification.
 ## Local checks
 
 From the repository root, use Python 3.14 in a fresh virtual environment.
-The test requirements and integration manifest both pin
-[pyfskelec 0.3.10](https://pypi.org/project/pyfskelec/0.3.10/) with the
-async and MQTT extras. Tests run the integration and the installed SDK
+The test requirements and integration manifest both pin the same hash-checked
+[pyfskelec #50](https://github.com/RenierM26/pyfskelec/pull/50) archive with
+the async and MQTT extras. Replace both pins with the published SDK version
+before merging. Tests run the integration and the installed SDK
 against the **loopback simulator** in
 [`tests/conftest.py`](tests/conftest.py). No cloud login, real panel or
 Home Assistant configuration is needed. MQTT tests replace only the Paho

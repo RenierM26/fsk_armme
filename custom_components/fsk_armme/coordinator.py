@@ -160,6 +160,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self._needs_rediscovery = False
         self._refresh_access_at: float | None = None
         self.extra_partitions: tuple[int, ...] = ()
+        self._zone_partitions: tuple[int, ...] = (self.partition,)
         self.extra_zones: dict[int, tuple[ZoneStatus, ...]] = {}
         self._extra_statuses: dict[int, PartitionStatus] = {}
         # A missing key is due for discovery; None is an inconclusive lookup.
@@ -374,25 +375,23 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             )
         )
 
-        self.extra_zones = self._scoped_extra_zones(self.extra_zones)
+        # Read only the zone feeds we publish. Alarm monitoring still covers
+        # every assigned partition. Recompute both scopes on grant changes.
+        sources = self.extra_partitions
+        if self.automatic and not capability.zone_partition_status:
+            # Without a membership route, additional zone lists can repeat
+            # the entire panel. Keep only explicitly selected manual feeds.
+            manual = self._entry_options.get(CONF_EXTRA_PARTITIONS, ())
+            sources = tuple(n for n in sources if n in manual)
+        self._zone_partitions = (self.partition, *sources)
+        self.extra_zones = {
+            n: rows for n, rows in self.extra_zones.items() if n in sources
+        }
         self._extra_statuses = {
             number: row
             for number, row in self._extra_statuses.items()
             if number in self.extra_partitions
         }
-
-    def _scoped_extra_zones(
-        self, reports: dict[int, tuple[ZoneStatus, ...]]
-    ) -> dict[int, tuple[ZoneStatus, ...]]:
-        """A partition status grant alone does not establish another zone list."""
-        targets = self.extra_partitions
-        if self.automatic and not self.capability.zone_partition_status:
-            # Some panels repeat the entire zone list for every selector.
-            # Discover only the primary, but keep explicitly monitored sources
-            # on upgrade. Never infer membership or redirect an existing ID.
-            manual = self._entry_options.get(CONF_EXTRA_PARTITIONS, ())
-            targets = tuple(n for n in targets if n in manual)
-        return {n: rows for n, rows in reports.items() if n in targets}
 
     @property
     def _single_partition_only(self) -> bool:
@@ -582,6 +581,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             partition=self.partition,
             capability=self.capability,
             include_zone_assignments=self._refresh_links,
+            zone_partitions=self._zone_partitions,
             wifi=requested,
         )
         if (
@@ -619,7 +619,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         if self.identified_zones != identified:
             self._last_published = None
         self.identified_zones = identified
-        self.extra_zones = self._scoped_extra_zones(batch.extra_zones)
+        self.extra_zones = batch.extra_zones
         self._extra_statuses = {}
         self._schedule_access_recheck(primary)
         self._check_entity_labels()
