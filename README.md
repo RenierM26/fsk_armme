@@ -65,9 +65,9 @@ Choose **one** installation method:
   Don't mix files from different versions.
 
 Home Assistant installs the SDK automatically. This test build pins a
-hash-checked [pyfskelec #50](https://github.com/RenierM26/pyfskelec/pull/50)
-archive for selective zone reads and panel status interpretation. The
-published 0.3.10 package does not include these APIs.
+hash-checked [pyfskelec #51](https://github.com/RenierM26/pyfskelec/pull/51)
+archive for selective zone reads, panel status and a single live capability
+check per command. The published 0.3.10 package does not include these APIs.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**

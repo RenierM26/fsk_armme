@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Reuse one SDK view across listeners until readings, scope or metadata
+  change. With [pyfskelec #51](https://github.com/RenierM26/pyfskelec/pull/51),
+  verified HTTPS commands check capabilities once instead of twice. Each
+  command still checks identity, labels, access and local policy before
+  opening the panel and verifies the requested state after a write.
+
 - Use the SDK for HTTPS identity checks, partition and zone status,
   supported modes, Stay flags, bypass eligibility and Wi-Fi scan dispatch.
   Home Assistant still applies its own permissions and scan limits.

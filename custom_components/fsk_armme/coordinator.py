@@ -1,7 +1,7 @@
 """One HTTPS polling and command lifecycle per ArmME config entry."""
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -14,6 +14,7 @@ from pyfskelec import (
     ArmMEAuthError,
     ArmMERequestError,
     CommandRejectedError,
+    ControlTarget,
     DeviceCapability,
     DeviceSummary,
     PanelIdentityError,
@@ -58,6 +59,7 @@ from .api import (
     async_get_bound_panel,
     configured_partition,
     create_client,
+    matches_entry,
 )
 from .const import (
     COMMUNICATOR_INTERVAL,
@@ -142,6 +144,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self.automatic = entry.options.get(CONF_AUTOMATIC) is True
         policy = entry.options.get(CONF_POLICY, "legacy")
         self.policy = policy if policy in ("legacy", *POLICIES) else "monitor"
+        self._panel_view: PanelView | None = None
         self._manual_alarms: dict[int, PartitionView] = {}
         self.inventory: PanelInventory | None = None
         self.identified_zones: dict[int, frozenset[int]] = {}
@@ -592,7 +595,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         if self._refresh_links:
             self.zone_assignments = batch.assignments
             self._last_published = None
-        else:
+        elif self.zone_assignments:
             # Membership is refreshed on the access-check schedule.
             batch = replace(batch, assignments=self.zone_assignments)
         self._refresh_links = False
@@ -814,16 +817,31 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
 
     def _panel_for(self, snapshot: MonitoringSnapshot) -> PanelView:
         """Bind the supplied observations to current grants, including command updates."""
-        return PanelView(
-            snapshot,
-            self.extra_zones,
-            self.zone_assignments,
-            self.identified_zones,
-            device=self.device,
-            capability=self.capability,
-            inventory=self.inventory,
-            extra_statuses=self._extra_statuses,
-        )
+        # Publication replaces, never mutates, these maps. Compare by
+        # identity: an equal reading may still carry a newer grant or label.
+        view = self._panel_view
+        if (
+            view is None
+            or view.primary is not snapshot
+            or view.extra_zones is not self.extra_zones
+            or view.assignments is not self.zone_assignments
+            or view.identified_zones is not self.identified_zones
+            or view.device is not self.device
+            or view.capability is not self.capability
+            or view.inventory is not self.inventory
+            or view.extra_statuses is not self._extra_statuses
+        ):
+            view = self._panel_view = PanelView(
+                snapshot,
+                self.extra_zones,
+                self.zone_assignments,
+                self.identified_zones,
+                device=self.device,
+                capability=self.capability,
+                inventory=self.inventory,
+                extra_statuses=self._extra_statuses,
+            )
+        return view
 
     @property
     def panel(self) -> PanelView:
@@ -975,28 +993,12 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 translation_domain=DOMAIN, translation_key="unavailable"
             )
 
-    async def _async_check_target(self, partition: int) -> None:
-        """Recheck the live account under the transaction lock, without a PIN."""
+    @callback
+    def _check_target(self, partition: int, target: ControlTarget) -> None:
+        """Apply the SDK's fresh account observation before allowing Open."""
         self._check_command_entry()
-        # A cached account denial can expire. Keep local capability and
-        # transport restrictions, then require live permission before Open.
-        if self._control_blocked_reason(partition) not in (
-            None,
-            "partition_not_in_access_list",
-        ):
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="rejected"
-            )
-        device_id = self.device.device_id
-        capability = await self.client.get_device_capability(device_id)
-        device, names = await async_get_bound_panel(
-            self.client, self.entry, verify_id=True
-        )
-        self._check_command_entry()
-        if (
-            device.device_type_id != self.device.device_type_id
-            or not capability.matches_device(device)
-        ):
+        device, names, capability = target.device, target.names, target.capability
+        if not matches_entry(device, self.entry):
             raise PanelIdentityError("Changed control identity")
         if device.serial_no != self.device.serial_no:
             # Refuse this action, but pin the first verified serial before
@@ -1033,25 +1035,67 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
 
     @asynccontextmanager
     async def _command(
-        self, pin: str, partition: int, *, stay_one: bool = False, arming: bool = False
-    ) -> AsyncIterator[None]:
-        """Translate failures without logging provider messages or retrying a write."""
+        self,
+        pin: str,
+        partition: int,
+        *,
+        mode: Mode | None = None,
+        stay_id: int = 1,
+        zone: int | None = None,
+    ) -> AsyncIterator[Callable[[ControlTarget], bool]]:
+        """Reject local restrictions before I/O, then approve live SDK metadata."""
         async with self._transaction:
-            # Disarm has no HA feature flag. Enforce restrictions before any
-            # network traffic, including direct services and queued commands.
+            stay_one = mode == "stay" and type(stay_id) is int and stay_id == 1
             if self.stay_only and not self.read_only and not stay_one:
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="stay_only"
                 )
-            if self.arm_only and not self.read_only and not arming:
+            if (
+                self.arm_only
+                and not self.read_only
+                and mode not in ("stay", "away", "sleep")
+            ):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="arm_only"
                 )
+            self._check_command_entry()
+            # A cached denial can expire; the SDK checks current grants.
+            if self._control_blocked_reason(partition) not in (
+                None,
+                "partition_not_in_access_list",
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="rejected"
+                )
+            if mode == "stay" and (type(stay_id) is not int or stay_id < 1):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="invalid_profile"
+                )
+            if zone is not None and (type(zone) is not int or zone < 1):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="rejected"
+                )
             preparing = True
-            try:
-                await self._async_check_target(partition)
+
+            @callback
+            def approve(target: ControlTarget) -> bool:
+                """Use the same live capabilities as the SDK's command check."""
+                nonlocal preparing
+                self._check_target(partition, target)
+                if zone is not None:
+                    if not self.can_bypass(zone) or self.zone_status(zone) is None:
+                        return False
+                elif self.partition_status(partition) is None:
+                    return False
+                if mode == "stay" and not target.capability.supports_stay(stay_id):
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN, translation_key="invalid_profile"
+                    )
                 preparing = False
-                yield
+                return True
+
+            try:
+                yield approve
             except asyncio.CancelledError as err:
                 # A cancelled write may still have reached the panel.
                 self._record_cancellation(pin, err)
@@ -1123,26 +1167,14 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="invalid_code"
             )
-        async with self._command(
-            pin,
-            number,
-            arming=mode in ("stay", "away", "sleep"),
-            stay_one=mode == "stay" and type(stay_id) is int and stay_id == 1,
-        ):
-            if not self.can_control(number) or self.partition_status(number) is None:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="rejected"
-                )
-            if mode == "stay" and not self.capability.supports_stay(stay_id):
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="invalid_profile"
-                )
+        async with self._command(pin, number, mode=mode, stay_id=stay_id) as approve:
             status = await self.client.set_partition_mode(
                 self.device,
                 pin,
                 partition=number,
                 mode=mode,
                 stay_id=stay_id,
+                approve_target=approve,
                 allow_single_stay=self.capability.single_partition_only
                 and self.stay_only,
                 allow_single_arm=self.capability.single_partition_only
@@ -1170,17 +1202,14 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     async def async_set_bypass(self, number: int, bypass: bool) -> None:
         """Always let the SDK start a new verified transaction for a zone."""
         pin = self.entry.data[CONF_PANEL_CODE]
-        async with self._command(pin, self.partition):
-            if not self.can_bypass(number) or self.zone_status(number) is None:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="rejected"
-                )
+        async with self._command(pin, self.partition, zone=number) as approve:
             status = await self.client.set_zone_bypass_verified(
                 self.device,
                 pin,
                 partition=self.partition,
                 zone=number,
                 bypass=bypass,
+                approve_target=approve,
             )
             zones = list(self.data.zones)
             zones[number - 1] = status

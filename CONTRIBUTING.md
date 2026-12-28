@@ -12,7 +12,7 @@ capability or eligible target never overrides application permissions.
 
 From the repository root, use Python 3.14 in a fresh virtual environment.
 The test requirements and integration manifest both pin the same hash-checked
-[pyfskelec #50](https://github.com/RenierM26/pyfskelec/pull/50) archive with
+[pyfskelec #51](https://github.com/RenierM26/pyfskelec/pull/51) archive with
 the async and MQTT extras. Replace both pins with the published SDK version
 before merging. Tests run the integration and the installed SDK
 against the **loopback simulator** in
