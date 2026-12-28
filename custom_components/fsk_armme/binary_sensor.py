@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterator
 from functools import partial
 from typing import Literal
 
-from pyfskelec import PartitionStatus, StayProfile
+from pyfskelec import PartitionStatus
 from pyfskelec.async_client import MonitoringSnapshot
 
 from homeassistant.components.binary_sensor import (
@@ -155,13 +155,6 @@ async def async_setup_entry(
         for key, read in _HEALTH_FLAGS.items():
             if read(coordinator.data) is not None:
                 yield key, partial(ArmmeRadioSensor, coordinator, key)
-        if (inventory := coordinator.inventory) is not None:
-            for n in inventory.partitions:
-                for profile in inventory.profiles:
-                    yield (
-                        f"partition-{n}-stay-{profile.number}",
-                        partial(ProfileSensor, coordinator, n, profile),
-                    )
         for number, row in coordinator.partition_statuses.items():
             for field in (*_PARTITION_FAULTS, *_ALARM_CAUSES):
                 if getattr(row, field) is not None:
@@ -192,41 +185,6 @@ async def async_setup_entry(
                     )
 
     async_discover_rows(coordinator, async_add_entities, discover)
-
-
-class ProfileSensor(ArmmeEntity, BinarySensorEntity):
-    """Report individual Stay flags without granting any controls."""
-
-    _attr_translation_key = "stay_profile"
-
-    def __init__(
-        self, coordinator: ArmmeDataUpdateCoordinator, number: int, profile: StayProfile
-    ) -> None:
-        """Keep stable identity even with duplicate display names."""
-        super().__init__(coordinator, f"partition-{number}-stay-{profile.number}")
-        self._number = number
-        self._profile = profile
-        self._attr_translation_placeholders = {
-            "partition": partition_name(coordinator, number),
-            "profile": profile.name,
-        }
-
-    @property
-    def available(self) -> bool:
-        """A missing partition is unavailable; a missing flag is unknown."""
-        inventory = self.coordinator.inventory
-        return (
-            super().available
-            and inventory is not None
-            and self._profile in inventory.profiles
-            and self.coordinator.partition_status(self._number) is not None
-        )
-
-    @property
-    def is_on(self) -> bool | None:
-        """Read only the requested numeric slot."""
-        row = self.coordinator.partition_status(self._number)
-        return self._profile.active(row) if row is not None else None
 
 
 class ArmmeRadioSensor(ArmmeEntity, BinarySensorEntity):

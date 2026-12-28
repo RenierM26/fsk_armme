@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Use each partition's alarm for Stay. Arm home selects Stay 1, and the
+  admin-only numbered action still targets the alarm. Automatic discovery
+  reports profile names and flags on the alarm instead of adding separate
+  buttons and binary sensors. [Migrate preview references](README.md#numbered-stay-profiles)
+  before updating. Existing alarm IDs and control policies are unchanged.
+
 - On HTTPS panels without zone assignment support, automatic discovery
   requests the primary zone list once per poll instead of fetching and
   repeating it for every partition. This uses selective reads from

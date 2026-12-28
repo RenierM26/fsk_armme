@@ -7,6 +7,7 @@ import pytest
 from custom_components.fsk_armme.const import DOMAIN
 from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from custom_components.fsk_armme.diagnostics import async_get_config_entry_diagnostics
+from homeassistant.components.alarm_control_panel import AlarmControlPanelEntityFeature
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import EntityStateAttribute
 from homeassistant.core import HomeAssistant
@@ -53,9 +54,17 @@ async def test_no_assignment_route(
     _panel(panel)
     entry = await _discover(hass, policy)
     rows = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-    assert all(
-        alarm(hass, n) and sensor(hass, f"partition-{n}-stay-1") for n in range(1, 9)
-    )
+    assert not any("-stay-" in row.unique_id or row.domain == "button" for row in rows)
+    for n in range(1, 9):
+        state = require_state(hass, alarm(hass, n))
+        assert not sensor(hass, f"partition-{n}-stay-1")
+        assert state.attributes["stay_profiles"] == {
+            "1": {"name": "Stay 1", "active": False}
+        }
+        assert bool(
+            state.attributes["supported_features"]
+            & AlarmControlPanelEntityFeature.ARM_HOME
+        ) == (policy != "monitor")
     assert (
         panel.calls["Open"]
         == panel.calls["Close"]

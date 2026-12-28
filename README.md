@@ -153,8 +153,8 @@ manual monitoring again. There is no change to MQTT.
 
 - ArmME uses panel capacity, account assignments and the panel's names. An
   account granted only partitions 2 and 7 gets 2 and 7, not 1 and 2. Each
-  assigned partition has an alarm entity and a sensor for each supported
-  Stay profile, including in monitor-only mode.
+  assigned partition has one alarm entity. [Stay](#numbered-stay-profiles)
+  is its Home mode, not a separate set of buttons and sensors.
 - One normal poll uses **one Open and one Close**, not one session per
   partition. There's one bulk status read when supported, otherwise a status
   request per granted partition (including [individual-status panels such as
@@ -180,8 +180,8 @@ from matching values or names.
 - **No assignment support** (`zone_partition_status: false`): automatic
   discovery requests only the selected **primary** zone list by default.
   An eight-partition panel needs one `ZoneStatus` request per poll instead
-  of eight. All granted alarms and Stay profiles remain separate. ArmME
-  does not assume the zones belong to every partition. Extra zone feeds
+  of eight. Each granted alarm still reports its own modes. ArmME does
+  not assume the zones belong to every partition. Extra zone feeds
   explicitly saved in manual mode are still read while access is granted.
   If a panel has different zone lists but cannot report assignments, select
   the additional feeds in manual mode. Bypass always targets the primary.
@@ -445,13 +445,26 @@ system details and may include device names or internal IDs outside ArmME's data
 
 ### Numbered stay profiles
 
-In automatic mode, each advertised Stay profile has a named binary sensor on
-each granted partition. It uses the panel's button label or **Stay N**. A
-missing flag means **Unknown**; a missing partition means **Unavailable**.
-With controls enabled, a reported profile also gets an **Arm** button.
-These buttons call the same protected action as below, targeting the alarm
-by its registry ID. Keep that alarm enabled to use the buttons. Home always
-uses Stay 1, and Night is Sleep, not another numbered Stay.
+Open the partition's alarm and choose **Arm home** for Stay 1 when arming
+is allowed. All Stay profiles map to **Armed home**. **Arm night** is Sleep,
+not Stay 2. Home Assistant's alarm card has no numbered profile picker.
+
+With automatic discovery, the alarm's `stay_profiles` attribute lists each
+advertised profile by number, even in **Monitor only**. For example,
+`"2": {"name": "Perimeter", "active": true}` means Stay 2 is active on this
+partition. Names fall back to **Stay N**. A missing flag is `null`, not
+`false`. The existing `active_stay_profiles` list contains the reported
+active numbers. With no active flags, it is `[]` when all are reported off
+and `null` when a flag is missing.
+
+**Upgrading from a preview with Stay buttons and sensors?** First check
+automations, scripts, dashboards and helpers that reference them. Use the
+alarm's `armed_home` state for Home mode or its profile attributes for a
+specific Stay flag. Replace button presses with the action below targeting
+the same alarm and profile number. Alarm IDs are unchanged. After a restart
+and a successful poll, the old preview entities may appear as **Not provided**.
+Back up before removing only confirmed unused copies. The integration does
+not delete registry entries.
 
 **FSK ArmME (MiFalcon): Arm a stay profile** requires administrator
 access for user calls. This restriction does not change permissions for

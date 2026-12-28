@@ -442,19 +442,11 @@
       },
       "communicator_ac_failure": {
         "name": "Communicator AC failure"
-      },
-      "stay_profile": {
-        "name": "{partition} · {profile}"
       }
     },
     "alarm_control_panel": {
       "mqtt_partition": {
         "name": "Partition {number}"
-      }
-    },
-    "button": {
-      "arm_profile": {
-        "name": "{partition} · Arm {profile}"
       }
     }
   },

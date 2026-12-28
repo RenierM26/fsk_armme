@@ -114,17 +114,35 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
         return _STATES[status.alarm_state_for(self.coordinator.capability)]
 
     @property
-    def extra_state_attributes(self) -> dict[str, list[int]] | None:
-        """Retain the profile numbers when multiple stays map to Home."""
+    def extra_state_attributes(self) -> dict[str, object] | None:
+        """Describe the numbered Stay modes behind this partition's Home state."""
         if (
             not self.coordinator.automatic
             and self._number not in self.coordinator.observed_grants
         ):
             return None
         status = self.coordinator.partition_status(self._number)
-        if status is not None and status.active_stay_profiles:
-            return {"active_stay_profiles": sorted(status.active_stay_profiles)}
-        return None
+        if status is None:
+            return None
+        active = sorted(status.active_stay_profiles)
+        inventory = self.coordinator.inventory
+        if not inventory or not inventory.profiles:
+            return {"active_stay_profiles": active} if active else None
+
+        # Keys are stable across label edits and JSON serialization. An absent
+        # flag must not be treated as confirmation that the profile is off.
+        profiles = {
+            str(profile.number): {
+                "name": profile.name,
+                "active": profile.active(status),
+            }
+            for profile in inventory.profiles
+        }
+        complete = all(row["active"] is not None for row in profiles.values())
+        return {
+            "stay_profiles": profiles,
+            "active_stay_profiles": active if active or complete else None,
+        }
 
     async def async_alarm_arm_home(self, code: str | None = None) -> None:
         """Arm the partition using the default stay profile."""

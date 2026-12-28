@@ -38,7 +38,6 @@ COMMUNICATOR_INTERVAL = timedelta(minutes=5)
 
 PLATFORMS: list[Platform] = [
     Platform.ALARM_CONTROL_PANEL,
-    Platform.BUTTON,
     Platform.BINARY_SENSOR,
     Platform.SENSOR,
     Platform.SWITCH,

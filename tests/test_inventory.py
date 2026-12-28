@@ -94,10 +94,18 @@ async def test_auto_inventory(hass: HomeAssistant, panel: Panel, bulk: bool) -> 
         2,
         7,
     ]
-    assert require_state(hass, sensor(hass, "partition-7-stay-2")).state == "on"
-    assert require_state(hass, sensor(hass, "partition-7-stay-3")).state == "unknown"
-    assert "Perimeter" in require_state(hass, sensor(hass, "partition-7-stay-2")).name
-    assert require_state(hass, alarm(hass, 7)).attributes["supported_features"] == 0
+    home = require_state(hass, alarm(hass, 7))
+    assert home.state == "armed_home"
+    assert home.attributes["active_stay_profiles"] == [2]
+    assert home.attributes["stay_profiles"] == {
+        "1": {"name": "Stay 1", "active": False},
+        "2": {"name": "Perimeter", "active": True},
+        "3": {"name": "Garden", "active": None},
+    }
+    assert require_state(hass, alarm(hass, 2)).attributes["active_stay_profiles"] == []
+    assert not sensor(hass, "partition-7-stay-2")
+    assert not sensor(hass, "partition-7-stay-3")
+    assert home.attributes["supported_features"] == 0
     assert not er.async_get(hass).async_get_entity_id(
         "button", DOMAIN, "TEST-42-partition-7-stay-2-arm"
     )
@@ -110,7 +118,7 @@ async def test_auto_inventory(hass: HomeAssistant, panel: Panel, bulk: bool) -> 
 
 @pytest.mark.parametrize("bulk", [True, False])
 async def test_auto_arm_profile(hass: HomeAssistant, panel: Panel, bulk: bool) -> None:
-    """Forward context through the existing protected action; publish exact read-back."""
+    """Target the alarm directly with admin context; publish exact read-back."""
     _setup(panel, bulk=bulk)
     panel.arm_feedback.update(
         StayArmed1=False,
@@ -125,27 +133,33 @@ async def test_auto_arm_profile(hass: HomeAssistant, panel: Panel, bulk: bool) -
     hass.auth = await auth_manager_from_config(hass, [], [])
     owner = await hass.auth.async_create_user("Owner")
     user = await hass.auth.async_create_user("Member", group_ids=[GROUP_ID_USER])
-    button = er.async_get(hass).async_get_entity_id(
-        "button", DOMAIN, "TEST-42-partition-7-stay-2-arm"
+    target = alarm(hass, 7)
+    assert target
+    assert require_state(hass, target).attributes["stay_profiles"]["2"] == {
+        "name": "Perimeter",
+        "active": False,
+    }
+    assert not any(
+        "-stay-" in row.unique_id or row.domain == "button"
+        for row in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
     )
-    assert button and "Perimeter" in require_state(hass, button).name
     assert entry.runtime_data.bypass_blocked_reason == "arm_only"
     panel.calls.clear()
     with pytest.raises(ServiceValidationError):
         await entry.runtime_data.async_set_mode(2, "disarm", None)
     with suppress(Unauthorized):
         await hass.services.async_call(
-            "button",
-            "press",
-            {"entity_id": button},
+            DOMAIN,
+            "arm_stay_profile",
+            {"entity_id": target, "profile": 2},
             blocking=True,
             context=Context(user_id=user.id),
         )
     assert not panel.calls["Open"]
     await hass.services.async_call(
-        "button",
-        "press",
-        {"entity_id": button},
+        DOMAIN,
+        "arm_stay_profile",
+        {"entity_id": target, "profile": 2},
         blocking=True,
         context=Context(user_id=owner.id),
     )
@@ -157,7 +171,10 @@ async def test_auto_arm_profile(hass: HomeAssistant, panel: Panel, bulk: bool) -
     ] == [(7, 2)]
     assert require_state(hass, alarm(hass, 7)).state == "armed_home"
     assert require_state(hass, alarm(hass, 2)).state == "disarmed"
-    assert require_state(hass, sensor(hass, "partition-7-stay-2")).state == "on"
+    assert require_state(hass, target).attributes["active_stay_profiles"] == [2]
+    assert (
+        require_state(hass, target).attributes["stay_profiles"]["2"]["active"] is True
+    )
 
 
 async def test_auto_revocation(
@@ -171,7 +188,10 @@ async def test_auto_revocation(
     panel.devices[0]["PartitionAccess"] = [{"Partition": 2}]
     now += 901
     await entry.runtime_data.async_refresh()
-    assert require_state(hass, alarm(hass, 7)).state == "unavailable"
+    missing = require_state(hass, alarm(hass, 7))
+    assert missing.state == "unavailable"
+    assert "stay_profiles" not in missing.attributes
+    assert "active_stay_profiles" not in missing.attributes
     assert (
         require_state(hass, sensor(hass, "partition-7-zone-2")).state == "unavailable"
     )
@@ -305,10 +325,11 @@ async def test_automatic_close_guard(hass: HomeAssistant, panel: Panel) -> None:
     assert not entry.runtime_data.last_update_success
     await entry.runtime_data.async_refresh()
     assert panel.calls["Open"] == panel.calls["Close"] == 1
-    assert require_state(hass, alarm(hass, 7)).state == "unavailable"
-    assert (
-        require_state(hass, sensor(hass, "partition-7-stay-2")).state == "unavailable"
-    )
+    missing = require_state(hass, alarm(hass, 7))
+    assert missing.state == "unavailable"
+    assert "stay_profiles" not in missing.attributes
+    assert "active_stay_profiles" not in missing.attributes
+    assert not sensor(hass, "partition-7-stay-2")
 
 
 async def test_end_to_end_discovery(hass: HomeAssistant, panel: Panel) -> None:
@@ -339,13 +360,11 @@ async def test_end_to_end_discovery(hass: HomeAssistant, panel: Panel) -> None:
         )
         == 64
     )
-    assert (
-        sum(
-            bool(re.fullmatch(r"TEST-42-partition-\d+-stay-\d+", row.unique_id))
-            for row in rows
-        )
-        == 24
-    )
+    assert not any("-stay-" in row.unique_id or row.domain == "button" for row in rows)
+    for number in range(1, 9):
+        state = require_state(hass, alarm(hass, number))
+        assert list(state.attributes["stay_profiles"]) == ["1", "2", "3"]
+        assert state.attributes["active_stay_profiles"] == []
     assert panel.calls["Open"] == panel.calls["Close"] == 1
     assert (
         panel.calls["PartitionStatus"]

@@ -22,7 +22,6 @@ from pyfskelec import (
     PanelSessionError,
     PartitionStateRejectedError,
     PartitionStatus,
-    StayProfile,
     WifiMode,
     ZoneAssignments,
     ZoneStatus,
@@ -858,17 +857,6 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             self.data.partitions[number - 1]
             if 1 <= number <= len(self.data.partitions)
             else None
-        )
-
-    def can_arm_profile(self, number: int, profile: StayProfile) -> bool:
-        """Never offer a stale label or an unverified target for a button."""
-        return (
-            self.inventory is not None
-            and profile in self.inventory.profiles
-            and self.can_control(number)
-            and (not self.stay_only or profile.number == 1)
-            and (status := self.partition_status(number)) is not None
-            and profile.active(status) is not None
         )
 
     def zone_partitions(self, number: int) -> tuple[int, ...]:
