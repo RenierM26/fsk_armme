@@ -1,6 +1,7 @@
 """One sanitized Force MQTT attempt per entry, including failed initial setup."""
 
 from dataclasses import dataclass, field
+import logging
 
 from pyfskelec.mqtt import ArmMEMqttSnapshot, MqttCommunicatorStatus
 
@@ -10,6 +11,7 @@ from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN
 
+_LOGGER = logging.getLogger(__name__)
 EVENT_MQTT = f"{DOMAIN}_mqtt"
 _ATTEMPTS: HassKey[dict[str, dict[str, object]]] = HassKey(f"{DOMAIN}_mqtt_attempts")
 
@@ -29,6 +31,34 @@ _FAILURES = {
     "MQTT panel connection refused or closed": "panel_refused_or_closed",
     "Timed out renewing the MQTT panel connection": "renewal_timeout",
 }
+
+# Exception translations can be used by Core even without a loaded entry.
+_SETUP_REASONS = {
+    f"mqtt_{code}": code
+    for code in (
+        *_FAILURES.values(),
+        "discovery_failed",
+        "device_or_access_changed",
+        "session_blocked",
+    )
+}
+_SETUP_REASONS["mqtt_panel_initial_timeout"] = "initial_timeout"
+
+
+def failure_key(reason: str | None, *, panel: bool = False) -> str:
+    """Translate only fixed categories, not arbitrary exception text."""
+    if reason == "initial_timeout" and panel:
+        return "mqtt_panel_initial_timeout"
+    if reason == "mqtt_disconnected":
+        return reason
+    key = f"mqtt_{reason}"
+    return key if key in _SETUP_REASONS else "mqtt_stopped"
+
+
+def mqtt_setup_reason(domain: str | None, key: str | None) -> str | None:
+    """Return the same safe category used in events and diagnostic downloads."""
+    return _SETUP_REASONS.get(key) if domain == DOMAIN and key else None
+
 
 # Attribute names, never arbitrary keys from the radio. No SIM or channel data.
 _RADIO_FIELDS = (
@@ -76,6 +106,7 @@ class MqttTrace:
     hass: HomeAssistant
     entry_id: str
     panel_monitoring: bool
+    events_only: bool = False
     advertised_transport: str | None = None
     started_at: str = field(default_factory=_now)
     snapshot_count: int = 0
@@ -89,8 +120,14 @@ class MqttTrace:
         if self.finished:
             return
         self.finished = event in ("failed", "disconnected", "stopped")
+        if self.events_only and event in ("failed", "disconnected"):
+            _LOGGER.warning(
+                "ArmME MQTT event feed stopped (%s); HTTPS polling is independent",
+                reason,
+            )
         summary = {
             "event": event,
+            "events_only": self.events_only,
             "reason": reason,
             "advertised_transport": self.advertised_transport,
             "panel_monitoring": self.panel_monitoring,

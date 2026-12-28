@@ -4,6 +4,7 @@ import asyncio
 import json
 from time import monotonic
 from typing import Any
+from unittest.mock import Mock
 
 from paho.mqtt import client as paho
 from pyfskelec import async_client, mqtt as sdk_mqtt
@@ -28,6 +29,7 @@ from homeassistant.util import dt as dt_util
 
 from .conftest import PANEL, USER, Panel, require_state
 from .test_config_flow import user_flow
+from .test_controls import GARAGE, command
 from .test_mqtt import (
     _INFO,
     _PST,
@@ -536,3 +538,378 @@ async def test_no_broker_after_change_during_login(
     await hass.async_block_till_done()
     assert not radio.clients and panel.calls["Open"] == 1
     assert events[-1]["event"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("code", "cause", "message"),
+    [
+        (True, "initial_timeout", "No usable partition or zone data"),
+        (False, "initial_timeout", "No usable communicator data"),
+        (True, "early_disconnect", "disconnected before the first"),
+        (True, "panel_refused_or_closed", "refused or closed the MQTT panel session"),
+        (True, "invalid_response", "invalid MQTT response"),
+    ],
+)
+async def test_mqtt_setup_reason(
+    hass: HomeAssistant,
+    radio: Broker,
+    events: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    code: bool,
+    cause: str,
+    message: str,
+) -> None:
+    """Core must explain a failed first read without access to a download."""
+    if cause == "initial_timeout":
+
+        def clock() -> float:
+            return 20.0 if radio.clients and radio.clients[0].publish.called else 0.0
+
+        monkeypatch.setattr(sdk_mqtt, "monotonic", clock)
+    elif cause == "panel_refused_or_closed":
+        radio.messages.put(("Panel", b'{"CON":{"STA":false,"ERR":5}}'))
+    elif cause == "invalid_response":
+        radio.messages.put(("Panel", b'{"CON":42}'))
+    else:
+        radio.messages.put(None)
+    entry = await _setup(hass, code=code)
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert events[-1]["reason"] == cause
+    assert entry.error_reason_translation_domain == DOMAIN
+    assert message in (entry.reason or "")
+    assert message in caplog.text
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    assert report["setup_failure_reason"] == cause
+    assert (CONF_MQTT_BLOCK in entry.data) is code
+    if code:
+        before = events.copy()
+        await hass.config_entries.async_reload(entry.entry_id)
+        assert entry.state is ConfigEntryState.SETUP_ERROR
+        assert "No panel code was sent" in (entry.reason or "")
+        assert len(radio.clients) == 1 and events == before
+    for private in (*USER.values(), PANEL["panel_code"], _SERIAL, "Dev/ArmMe"):
+        assert private not in caplog.text
+
+
+async def _hybrid(hass: HomeAssistant, **kwargs: Any) -> ArmmeConfigEntry:
+    """Enroll an HTTPS panel with an auxiliary event feed through Core."""
+    form = await user_flow(hass)
+    assert fields(form)["mqtt_events"]["default"] is False
+    result = await hass.config_entries.flow.async_configure(
+        form["flow_id"],
+        {**PANEL, "partition": "2", "mqtt_events": True, **kwargs},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    await hass.async_block_till_done()
+    entry: ArmmeConfigEntry = result["result"]
+    assert entry.state is ConfigEntryState.LOADED
+    assert isinstance(entry.runtime_data, ArmmeDataUpdateCoordinator)
+    return entry
+
+
+async def test_hybrid_events(
+    hass: HomeAssistant,
+    radio: Broker,
+    panel: Panel,
+    events: list[dict[str, Any]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A late broker response must not block HA, overwrite HTTPS, or open a session."""
+    async with asyncio.timeout(4):
+        entry = await _hybrid(hass)
+    runtime = entry.runtime_data
+    await eventually(lambda: bool(radio.clients and radio.clients[0].publish.called))
+    assert reading(hass, "transport") == "https"
+    assert require_state(hass, GARAGE).state == "disarmed"
+    assert panel.calls["Open"] == panel.calls["Close"] == 1
+    assert [e["event"] for e in events] == ["discovering", "connecting"]
+    (client,) = radio.clients
+    assert all(e["events_only"] and not e["panel_monitoring"] for e in events)
+    assert {row[0].split("/")[-1] for row in client.subscribe.call_args.args[0]} == {
+        "Status",
+        "Info",
+    }
+    assert client.publish.call_args.args[1] == b'{"REQ":true}'
+    panel.partitions[1]["AwayArmed"] = True
+    await runtime.async_refresh()
+    assert require_state(hass, GARAGE).state == "armed_away"
+    radio.messages.put(("Panel", _PST))
+    radio.messages.put(("Status", _STATUS))
+    radio.messages.put(("Info", _INFO))
+    await eventually(lambda: events[-1]["snapshot_count"] == 2)
+    assert events[-1]["changed_fields"] == ["firmware_version", "gsm_firmware_version"]
+    assert events[-1]["wifi_server"] is True
+    assert events[-1]["partition_count"] == events[-1]["zone_count"] == 0
+    assert require_state(hass, GARAGE).state == "armed_away"
+    assert _device(hass, entry).sw_version == reading(hass, "com_version") == "1.2.3"
+    assert panel.calls["Open"] == panel.calls["Close"] == 2
+    radio.messages.put(None)
+    await eventually(lambda: events[-1]["event"] == "disconnected")
+    assert events[-1]["reason"] == "mqtt_disconnected"
+    assert entry.runtime_data is runtime and CONF_MQTT_BLOCK not in entry.data
+    await command(hass, GARAGE, "alarm_disarm")
+    assert require_state(hass, GARAGE).state == "disarmed"
+    assert client.publish.call_count == panel.calls["Disarm"] == 1
+    assert not runtime.incident.attributes()
+    before = panel.calls.copy()
+    report = await async_get_device_diagnostics(hass, entry, _device(hass, entry))
+    assert report["transport"] == "https" and report["mqtt_events_only"]
+    assert report["connection_status"] == "monitoring"
+    assert report["versions"]["paho_mqtt"]
+    assert report["last_forced_mqtt"]["reason"] == "mqtt_disconnected"
+    assert report["poll_health"]["consecutive_failures"] == 0
+    assert panel.calls == before and len(radio.clients) == 1
+    for private in (
+        *USER.values(),
+        PANEL["panel_code"],
+        _SERIAL,
+        "Dev/ArmMe",
+        "test-carrier",
+        "89000000000000000042",
+        "armed_away",
+    ):
+        assert private not in json.dumps([report, events])
+        assert private not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        "initial_timeout",
+        "early_disconnect",
+        "connection_refused",
+        "subscription_refused",
+        "mqtt_stopped",
+    ],
+)
+async def test_hybrid_failure(
+    hass: HomeAssistant,
+    radio: Broker,
+    panel: Panel,
+    events: list[dict[str, Any]],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    cause: str,
+) -> None:
+    """A failed first MQTT read must not take the loaded HTTPS panel down."""
+    if cause == "initial_timeout":
+
+        def clock() -> float:
+            return 20.0 if radio.clients and radio.clients[0].publish.called else 0.0
+
+        monkeypatch.setattr(sdk_mqtt, "monotonic", clock)
+    elif cause == "early_disconnect":
+        radio.messages.put(None)
+    else:
+
+        def client(*args: Any, **kwargs: Any) -> Mock:
+            c = radio.client(*args, **kwargs)
+
+            def reject(timeout: float) -> int:
+                if cause == "mqtt_stopped":
+                    raise ValueError("sensitive broker response")
+                c.on_connect(
+                    c, None, None, Mock(is_failure=cause == "connection_refused"), None
+                )
+                if cause == "subscription_refused":
+                    c.on_subscribe(c, None, 1, [Mock(is_failure=True)] * 2, None)
+                return 0
+
+            c.loop.side_effect = reject
+            return c
+
+        monkeypatch.setattr(paho, "Client", client)
+
+    entry = await _hybrid(hass, read_only=True)
+    await eventually(lambda: bool(events and events[-1]["event"] == "failed"))
+    assert events[-1]["reason"] == cause
+    assert cause in caplog.text and "sensitive broker response" not in caplog.text
+    assert len(radio.clients) == 1 and radio.clients[0].disconnect.called
+    assert entry.state == ConfigEntryState.LOADED and entry.reason is None
+    assert CONF_MQTT_BLOCK not in entry.data
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    assert report["transport"] == "https" and report["read_only"]
+    assert report["last_forced_mqtt"]["reason"] == cause
+    assert report["last_forced_mqtt"]["snapshot_count"] == 0
+    assert "setup_failure_reason" not in report
+    assert require_state(hass, GARAGE).attributes["supported_features"] == 0
+    panel.partitions[1]["AwayArmed"] = True
+    await entry.runtime_data.async_refresh()
+    assert require_state(hass, GARAGE).state == "armed_away"
+    assert panel.calls["Open"] == panel.calls["Close"] == 2
+    assert len(radio.clients) == 1
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
+async def test_hybrid_options(
+    hass: HomeAssistant, panel: Panel, radio: Broker, events: list[dict[str, Any]]
+) -> None:
+    """Opt in and out through Configure, even while awaiting a first reading."""
+    entry = await _setup(hass, force=False, code=True)
+    identity = _device(hass, entry).id
+    opts = hass.config_entries.options
+    form = await opts.async_init(entry.entry_id)
+    assert not fields(form)["mqtt_events"]["default"]
+    logins = panel.calls["Token"]
+    result = await opts.async_configure(
+        form["flow_id"], {"mqtt_events": True, "update_interval": "77"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    await hass.async_block_till_done()
+    await eventually(lambda: bool(radio.clients and radio.clients[0].publish.called))
+    assert panel.calls["Token"] == logins + 1
+    assert entry.state is ConfigEntryState.LOADED
+    assert reading(hass, "transport") == "https"
+    assert (await async_get_config_entry_diagnostics(hass, entry))["poll_seconds"] == 77
+    form = await opts.async_init(entry.entry_id)
+    assert fields(form)["mqtt_events"]["default"]
+    result = await opts.async_configure(form["flow_id"], {"mqtt_events": False})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert len(radio.clients) == 1 and radio.clients[0].disconnect.called
+    assert events[-1]["event"] == "stopped"
+    assert _device(hass, entry).id == identity
+    assert require_state(hass, GARAGE).state == "disarmed"
+    assert entry.options["update_interval"] == 77 and not entry.options.get(
+        "mqtt_events"
+    )
+    assert panel.calls["Open"] == panel.calls["Close"] == 3
+
+
+async def test_hybrid_access(
+    hass: HomeAssistant, panel: Panel, radio: Broker, events: list[dict[str, Any]]
+) -> None:
+    """An ambiguous serial must stop only the event feed, not trigger a PIN replay."""
+    radio.messages.put(("Status", _STATUS))
+    entry = await _hybrid(hass)
+    await eventually(lambda: bool(events and events[-1]["event"] == "update"))
+    feed = entry.runtime_data.mqtt_events
+    assert feed is not None
+    panel.devices.append(dict(panel.devices[0], DeviceId=43, SerialNo="98765"))
+    await feed._check_access(dt_util.utcnow())
+    await eventually(lambda: radio.clients[0].disconnect.called)
+    assert events[-1]["reason"] == "device_missing"
+    assert entry.state is ConfigEntryState.LOADED and CONF_MQTT_BLOCK not in entry.data
+    assert panel.calls["Open"] == panel.calls["Close"] == 1
+    assert require_state(hass, GARAGE).state == "disarmed"
+
+
+async def test_hybrid_after_blocked_setup(
+    hass: HomeAssistant, panel: Panel, radio: Broker, events: list[dict[str, Any]]
+) -> None:
+    """The old PIN is not a fallback from a failed MQTT-only panel session."""
+    radio.messages.put(("Panel", b'{"CON":{"STA":false}}'))
+    entry = await _setup(hass, code=True)
+    assert entry.state is ConfigEntryState.SETUP_ERROR and entry.data[CONF_MQTT_BLOCK]
+    await _switch(hass, entry.entry_id, force_mqtt=False, mqtt_events=True)
+    assert entry.state is ConfigEntryState.SETUP_ERROR and entry.data[CONF_MQTT_BLOCK]
+    assert "No panel code was sent" in (entry.reason or "")
+    assert not panel.posts and len(radio.clients) == 1
+    assert events[-1]["reason"] == "panel_refused_or_closed"
+    assert "mqtt_panel" not in entry.options
+    radio.next_messages.put(("Info", _INFO))
+    flow = hass.config_entries.flow
+    form = await flow.async_init(
+        DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+    )
+    result = await flow.async_configure(
+        form["flow_id"], {"password": "new-example", "panel_code": "0987"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    await eventually(lambda: events[-1]["event"] == "update")
+    assert reading(hass, "transport") == "https"
+    assert panel.calls["Open"] == panel.calls["Close"] == 1
+    assert [body["PanelCode"] for name, body in panel.posts if name == "Open"] == [
+        "0987"
+    ]
+    assert not radio.overlap and len(radio.clients) == 2
+    assert radio.clients[-1].publish.call_count == 1
+    assert events[-1]["events_only"] and not events[-1]["panel_monitoring"]
+
+
+async def test_hybrid_requires_https_code(
+    hass: HomeAssistant, panel: Panel, radio: Broker
+) -> None:
+    """Selecting both modes or omitting the HTTPS PIN cannot open either transport."""
+    form = await user_flow(hass)
+    flow = hass.config_entries.flow
+    values = {"device_id": "42", "partition": "2", "mqtt_events": True}
+    result = await flow.async_configure(form["flow_id"], values)
+    assert result["errors"] == {"panel_code": "invalid_code"}
+    result = await flow.async_configure(
+        form["flow_id"],
+        {**values, "force_mqtt": True, "panel_code": PANEL["panel_code"]},
+    )
+    assert result["errors"] == {"base": "mqtt_conflict"}
+    assert not panel.posts and not radio.clients
+
+
+@pytest.mark.parametrize("changed", ["credentials", "options", "both_modes"])
+async def test_hybrid_consent(
+    hass: HomeAssistant, panel: Panel, radio: Broker, changed: str
+) -> None:
+    """Do not allow a saved form to silently send different credentials to WSS."""
+    entry = await _setup(hass, force=False, code=True)
+    opts = hass.config_entries.options
+    form = await opts.async_init(entry.entry_id)
+    if changed == "options":
+        flow = hass.config_entries.flow
+        update = await flow.async_init(
+            DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+        )
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, "mqtt_events": True}
+        )
+        result = await flow.async_configure(
+            update["flow_id"], {"password": "example-new", "panel_code": "9999"}
+        )
+        assert result["reason"] == "session_changed"
+        assert entry.data["password"] == USER["password"]
+    else:
+        if changed == "credentials":
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, "password": "example-new"}
+            )
+        result = await opts.async_configure(
+            form["flow_id"],
+            {"mqtt_events": True, "force_mqtt": changed == "both_modes"},
+        )
+        assert result["reason"] == (
+            "mqtt_conflict" if changed == "both_modes" else "options_changed"
+        )
+    assert not radio.clients and panel.calls["Open"] == 1
+
+
+async def test_hybrid_unload_during_discovery(
+    hass: HomeAssistant,
+    panel: Panel,
+    radio: Broker,
+    events: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unloaded listener must not bind its credentials to a later entry."""
+    discover = async_client.AsyncArmMEClient.list_devices
+    waiting = asyncio.Event()
+    released = asyncio.Event()
+
+    async def pause(client: async_client.AsyncArmMEClient) -> list[Any]:
+        if panel.calls["Close"]:
+            waiting.set()
+            await released.wait()
+        return await discover(client)
+
+    monkeypatch.setattr(async_client.AsyncArmMEClient, "list_devices", pause)
+    entry = await _hybrid(hass)
+    await asyncio.wait_for(waiting.wait(), timeout=3)
+    assert events[-1]["event"] == "discovering"
+    try:
+        await asyncio.wait_for(
+            hass.config_entries.async_unload(entry.entry_id), timeout=3
+        )
+    finally:
+        released.set()
+    await hass.async_block_till_done()
+    assert [e["event"] for e in events] == ["discovering", "stopped"]
+    assert not radio.clients and panel.calls["Open"] == 1

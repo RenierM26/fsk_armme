@@ -89,7 +89,7 @@ By default the integration uses the transport advertised by ArmME. Automatic
 MQTT enrollment requires an enabled device explicitly marked `IsRest=false`
 with an unambiguous decimal communicator serial. Account discovery is still
 HTTPS. An HTTPS entry never switches automatically if polling or Wi-Fi fails.
-[Force MQTT](#force-mqtt-experimental) is an explicit, local override.
+[Force MQTT](#force-mqtt-experimental) can add events alongside HTTPS.
 You do not need Home Assistant’s MQTT integration.
 
 The client connects directly to ArmME’s cloud broker over authenticated,
@@ -105,7 +105,7 @@ one of these **read-only** modes on the MQTT setup screen:
   with panel-wide access, not for restricted accounts. No arm, disarm,
   bypass or settings commands are sent.
 
-The first report must arrive before setup completes. The stream updates cellular
+In MQTT-only mode the first report must arrive before setup completes. The stream updates cellular
 carrier, network mode, raw signal (units unknown), modem and communicator
 firmware, Wi-Fi router and server flags and the last reported link code. The
 raw code can be older than the carrier. **Active communication path** shows
@@ -117,7 +117,7 @@ or under **Configure** to see a masked suffix if a valid ICCID is reported.
 This may be stored in Home Assistant history. The complete identifier is
 never published. A suffix is neither a unique identifier nor a slot number.
 
-A disconnect makes live readings unavailable. Local monitoring status and
+In MQTT-only mode a disconnect makes live readings unavailable. Local monitoring status and
 the previous communicator change time remain visible. A connection lost after the
 first **communicator-only** reading can restart after 30 seconds with fresh
 discovery and an empty cache, even if the connection drops during setup.
@@ -132,38 +132,53 @@ to communicator-only monitoring. This is separate from HTTPS session recovery.
 
 ### Force MQTT (experimental)
 
-Use this to check whether an HTTPS communicator also sends MQTT data. It
-changes **only Home Assistant's connection**, not the account, communicator
-or broker provisioning. **It replaces HTTPS polling and disables all alarm
-and bypass controls.** Existing HTTPS-only entities may become unavailable.
-There is no automatic fallback if the broker is silent.
+**Force MQTT (events alongside HTTPS)** keeps your existing polling interval,
+partitions, controls and read-only setting. HTTPS remains the source of all
+entities, including Device info. The optional MQTT listener runs in the
+background, so a timeout, refusal or disconnect does not fail HTTPS setup,
+disable alarm controls or prevent a diagnostics download. This is a local
+test, not a change to ArmME provisioning. It requires an HTTPS device
+(`IsRest=true`) with a valid, unambiguous decimal serial.
 
-1. Before switching, open **Developer tools → Events**, enter
-   `fsk_armme_mqtt` and start listening.
-2. In **Settings → Devices & services → FSK ArmME → Configure**, select
-   **Force MQTT** and review the next screen. Leave **Use the saved panel
-   code** off to start with communicator diagnostics only: the account login
-   is used but no panel PIN is sent. For a new entry, select **Force MQTT**
-   on the panel form and leave the code blank for the same result.
-3. Only opt into panel monitoring if you want to send the code to ArmME's
-   broker and renew the session as described above. A new entry uses the
-   code you enter. Account access, serial identity and assignment checks
-   still apply. The override requires a known HTTPS device (`IsRest=true`)
-   with a valid, unambiguous decimal serial.
-4. To restore HTTPS, verify any panel session has ended, then turn **Force
-   MQTT** off in **Configure**. This works even if setup failed. Your HTTPS
-   settings apply again. If no PIN is stored, supply it when prompted. A
-   refusal or uncertain PIN session remains blocked across a switch: verify
-   the session and use **Reconfigure**. In forced mode, reconfiguring with
-   a blank code removes the saved code for both transports.
+1. Open **Developer tools → Events** and listen for `fsk_armme_mqtt`.
+2. Under **Settings → Devices & services → FSK ArmME → Configure**, select
+   **Force MQTT (events alongside HTTPS)**. Leave **MQTT only** off.
+   New entries require the normal HTTPS panel code.
+3. Look for `events_only: true` in the events, or download diagnostics
+   and check `last_forced_mqtt`. **Integration transport** stays HTTPS.
+   To stop listening, turn off Force MQTT in **Configure**.
+
+The listener uses the account login over secure WebSockets for communicator
+Status and Info only. It requests Info once. **It never sends the panel PIN
+over MQTT**, subscribes to the Panel topic or opens a second panel session.
+It checks the device on the existing HTTPS account at startup and every two
+minutes while receiving data. A failed check or a change in access stops
+the listener. A terminal failure emits a reason and a log warning. There
+is one attempt per entry load, not a retry on each poll.
+
+**MQTT only (replaces HTTPS)** is a separate experiment. It disables
+controls and replaces polling with the read-only modes above. At enrollment,
+a code opts into a broker panel session; leave it blank for communicator
+data only. When switching from HTTPS, sharing the saved code requires
+separate consent. In MQTT-only mode, reconfiguring with a blank code also
+removes the saved HTTPS code. Setup errors now describe known failures
+directly, even if Home Assistant offers no download.
+
+**Switching from the earlier Force MQTT preview:** existing overrides are
+shown as **MQTT only**. If a panel code was used, verify that the previous
+session has ended first. In **Configure**, turn **MQTT only** off, turn
+**Force MQTT (events alongside HTTPS)** on and save. A previous block still
+prevents reuse of the code. Once the session has ended, use **Reconfigure**
+to enter your credentials and panel code. Switching modes never clears a
+block by itself.
 
 **Reading the result.** The event's `event` field progresses from
 `discovering` to `connecting` and then `update`, `failed`, `disconnected`
 or `stopped`. Connecting means an attempt, **not** broker acceptance.
 The local `config_entry_id` distinguishes entries. Download entry or device
 diagnostics and look for `last_forced_mqtt` for the last attempt without
-that ID, even after a failed setup or return to HTTPS. This in-memory
-summary resets on the next attempt, entry removal or Home Assistant restart.
+that ID. The most recent attempt remains available after turning the
+option off. This in-memory summary resets on the next attempt, entry removal or Home Assistant restart.
 Events may be retained in Home Assistant history.
 
 - `snapshot_count` counts the first SDK snapshot and subsequent visible
@@ -380,9 +395,10 @@ sessions, scans or subscriptions.
   reset session safeguards or the scan limit.
 
 For support, use **Settings → Devices & services → FSK ArmME → ⋮ → Download
-diagnostics** on the entry. The integration's report includes software
-versions, setup state, transport and session safeguards, even when setup is
-blocked. Where available, it includes the setup failure category and remaining
+diagnostics** on the entry. Home Assistant may not offer downloads when
+setup fails; check the entry error or **Settings → System → Logs** instead.
+The report includes software versions, setup state, transport and session
+safeguards. Where available, it includes the setup failure category and remaining
 session wait. Loaded entries also report poll and cache health, Wi-Fi outcomes
 and remaining scan cooldown, or MQTT subscription mode and the last successful
 access check.

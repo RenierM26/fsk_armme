@@ -15,7 +15,7 @@ from homeassistant.helpers.service import async_register_platform_entity_service
 from homeassistant.helpers.typing import ConfigType
 
 from .api import whole_number
-from .const import CONF_MQTT_BLOCK, DOMAIN, PLATFORMS
+from .const import CONF_MQTT_BLOCK, CONF_MQTT_EVENTS, DOMAIN, PLATFORMS
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .entity import async_track_firmware
 from .mqtt import MqttCoordinator, MqttEntry, is_mqtt
@@ -69,7 +69,7 @@ async def async_setup_entry(
     if entry.data.get(CONF_MQTT_BLOCK):
         async_report_block(hass, entry, "mqtt_stopped")
         raise ConfigEntryError(
-            translation_domain=DOMAIN, translation_key="mqtt_stopped"
+            translation_domain=DOMAIN, translation_key="mqtt_session_blocked"
         )
     if reason := blocked_reason(entry):
         delay = async_retry_after(hass, entry)
@@ -98,6 +98,13 @@ async def async_setup_entry(
     entry.runtime_data = coordinator
     async_track_firmware(coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if entry.options.get(CONF_MQTT_EVENTS) is True:
+        # HTTPS owns all entities and sessions. Never await a broker response.
+        feed = MqttCoordinator(hass, entry, events_for=coordinator)
+        coordinator.mqtt_events = feed
+        entry.async_create_background_task(
+            hass, feed.async_listen(), "ArmME MQTT events"
+        )
 
 
 async def async_remove_entry(

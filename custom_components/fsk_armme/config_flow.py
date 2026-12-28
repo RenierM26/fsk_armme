@@ -47,9 +47,10 @@ from .const import (
     CONF_DEVICE_NAME,
     CONF_DEVICE_SERIAL,
     CONF_EXTRA_PARTITIONS,
-    CONF_FORCE_MQTT,
     CONF_MQTT,
     CONF_MQTT_BLOCK,
+    CONF_MQTT_EVENTS,
+    CONF_MQTT_ONLY,
     CONF_MQTT_PANEL,
     CONF_OPEN_REJECTED,
     CONF_PANEL_CODE,
@@ -186,6 +187,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     _mqtt_options: Mapping[str, Any] | None = None
     _force_targets: dict[int, str]
     _mqtt_guard: object = None
+    _events_guard: bool = False
 
     async def _discover(self, username: str, password: str) -> str | None:
         """Check the account and keep only eligible devices, never a session."""
@@ -395,9 +397,10 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         read_only = False
         can_force = self._force_targets.get(device.device_id) == device.serial_no
-        force = False
+        mqtt_only = events = False
         if user_input is not None:
-            force = can_force and user_input.get(CONF_FORCE_MQTT) is True
+            mqtt_only = can_force and user_input.get(CONF_MQTT_ONLY) is True
+            events = can_force and user_input.get(CONF_MQTT_EVENTS) is True
             code = user_input.get(CONF_PANEL_CODE)
             target = partition_number(user_input[CONF_PARTITION], self._limit)
             read_only = user_input[CONF_READ_ONLY]
@@ -405,7 +408,9 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "device_missing"
             elif target is None:
                 errors[CONF_PARTITION] = "invalid_partition"
-            elif (not force or code) and not valid_panel_code(code):
+            elif mqtt_only and events:
+                errors["base"] = "mqtt_conflict"
+            elif (not mqtt_only or code) and not valid_panel_code(code):
                 partition = target
                 errors[CONF_PANEL_CODE] = "invalid_code"
             elif error := await self._async_validate_initial(device, target):
@@ -441,9 +446,10 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_PARTITION: partition,
                         CONF_UPDATE_INTERVAL: _DEFAULT_SECONDS,
                         CONF_READ_ONLY: read_only,
+                        **({CONF_MQTT_EVENTS: True} if events else {}),
                         **(
-                            {CONF_FORCE_MQTT: True, CONF_MQTT_PANEL: bool(code)}
-                            if force
+                            {CONF_MQTT_ONLY: True, CONF_MQTT_PANEL: bool(code)}
+                            if mqtt_only
                             else {}
                         ),
                     },
@@ -458,7 +464,8 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                     ),
                     **(
                         {
-                            probatio.Required(CONF_FORCE_MQTT, default=force): bool,
+                            probatio.Required(CONF_MQTT_EVENTS, default=events): bool,
+                            probatio.Required(CONF_MQTT_ONLY, default=mqtt_only): bool,
                             probatio.Optional(
                                 probatio.Secret(CONF_PANEL_CODE)
                             ): _SECRET,
@@ -603,7 +610,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_abort(reason="session_changed")
             else:
                 device = self._devices.get(str(entry.data[CONF_DEVICE_ID]))
-                forced = entry.options.get(CONF_FORCE_MQTT) is True
+                forced = entry.options.get(CONF_MQTT_ONLY) is True
                 if (
                     device is None
                     or (
@@ -646,9 +653,11 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         """Do not prefill secrets or switch the existing entry to another panel."""
         if (
             entry.data.get(CONF_MQTT) is True
-            or entry.options.get(CONF_FORCE_MQTT) is True
+            or entry.options.get(CONF_MQTT_ONLY) is True
         ):
             return await self._mqtt_credentials(entry, step, user_input)
+        if user_input is None:
+            self._events_guard = entry.options.get(CONF_MQTT_EVENTS) is True
         if self._mqtt_data is not None:
             return self.async_abort(reason="session_changed")
         errors = {}
@@ -670,8 +679,10 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors[CONF_PANEL_CODE] = "invalid_code"
             elif error := await self._async_validate_credentials(entry, password):
                 errors["base"] = error
-            elif entry.options.get(CONF_FORCE_MQTT) is True:
-                # The user confirmed these credentials for HTTPS, not WSS.
+            elif entry.options.get(CONF_MQTT_ONLY) is True or self._events_guard != (
+                entry.options.get(CONF_MQTT_EVENTS) is True
+            ):
+                # The credential form must not outlive a change in broker consent.
                 return self.async_abort(reason="session_changed")
             else:
                 device = self._devices[str(entry.data[CONF_DEVICE_ID])]
@@ -737,6 +748,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         # write stale form defaults over a newer target or read-only decision.
         if user_input is None:
             self._original_options = entry.options
+            self._force_data = entry.data
         elif self._original_options is not entry.options:
             return self.async_abort(reason="options_changed")
 
@@ -756,7 +768,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     }
                 ),
             )
-        if entry.options.get(CONF_FORCE_MQTT) is True:
+        if entry.options.get(CONF_MQTT_ONLY) is True:
             return await self.async_step_force_mqtt(user_input)
         return await self._async_https_options(user_input)
 
@@ -772,12 +784,19 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 or options is not self._original_options
             ):
                 return self.async_abort(reason="options_changed")
-            if not user_input[CONF_FORCE_MQTT]:
+            events = user_input.get(CONF_MQTT_EVENTS) is True
+            if events and user_input[CONF_MQTT_ONLY]:
+                return self.async_abort(reason="mqtt_conflict")
+            if not user_input[CONF_MQTT_ONLY]:
                 # Preserve the previous HTTPS targets and settings, even when
                 # broker setup failed and there is no runtime coordinator.
                 restored = dict(options)
-                for key in (CONF_FORCE_MQTT, CONF_MQTT_PANEL, CONF_SIM_SUFFIX):
+                for key in (CONF_MQTT_ONLY, CONF_MQTT_PANEL, CONF_SIM_SUFFIX):
                     restored.pop(key, None)
+                if events:
+                    # A prior PIN guard remains in entry.data. HTTPS must pass
+                    # that check before it can start a new, PIN-free listener.
+                    restored[CONF_MQTT_EVENTS] = True
                 return self.async_create_entry(title="", data=restored)
             if blocked_reason(entry) or entry.data.get(CONF_MQTT_BLOCK):
                 return self.async_abort(reason="session_blocked")
@@ -785,18 +804,20 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 title="",
                 data={
                     **(self._pending_options or options),
-                    CONF_FORCE_MQTT: True,
+                    CONF_MQTT_ONLY: True,
                     CONF_MQTT_PANEL: user_input.get(CONF_MQTT_PANEL) is True,
                     CONF_SIM_SUFFIX: user_input[CONF_SIM_SUFFIX],
                 },
             )
         self._force_data = entry.data
         fields = {
-            probatio.Required(CONF_FORCE_MQTT, default=True): bool,
+            probatio.Required(CONF_MQTT_ONLY, default=True): bool,
             probatio.Required(
                 CONF_SIM_SUFFIX, default=options.get(CONF_SIM_SUFFIX) is True
             ): bool,
         }
+        if options.get(CONF_MQTT_ONLY) is True:
+            fields[probatio.Required(CONF_MQTT_EVENTS, default=False)] = bool
         if valid_panel_code(entry.data.get(CONF_PANEL_CODE)):
             fields[
                 probatio.Required(
@@ -943,7 +964,14 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     CONF_READ_ONLY: read_only,
                     CONF_EXTRA_PARTITIONS: [n for n in extra if n != target],
                 }
-                if user_input.get(CONF_FORCE_MQTT) is True:
+                updated_options.pop(CONF_MQTT_EVENTS, None)
+                if user_input.get(CONF_MQTT_EVENTS) is True:
+                    if user_input.get(CONF_MQTT_ONLY) is True:
+                        return self.async_abort(reason="mqtt_conflict")
+                    if self._force_data is not entry.data:
+                        return self.async_abort(reason="options_changed")
+                    updated_options[CONF_MQTT_EVENTS] = True
+                if user_input.get(CONF_MQTT_ONLY) is True:
                     if blocked_reason(entry) or entry.data.get(CONF_MQTT_BLOCK):
                         return self.async_abort(reason="session_blocked")
                     self._pending_options = updated_options
@@ -996,7 +1024,13 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             and serial.isdecimal()
             and (device is None or can_force_mqtt(device))
         ):
-            fields[probatio.Required(CONF_FORCE_MQTT, default=False)] = bool
+            fields[
+                probatio.Required(
+                    CONF_MQTT_EVENTS,
+                    default=entry.options.get(CONF_MQTT_EVENTS) is True,
+                )
+            ] = bool
+            fields[probatio.Required(CONF_MQTT_ONLY, default=False)] = bool
         if accessible:
             extras = [o for o in choices if int(o["value"]) in accessible]
             selected = [o["value"] for o in extras if int(o["value"]) in extra]
