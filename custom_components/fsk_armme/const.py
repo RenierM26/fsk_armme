@@ -26,6 +26,9 @@ CONF_MQTT_BLOCK = "mqtt_blocked"
 # Read only to retire unreleased transport overrides, never to start MQTT.
 CONF_MQTT_PREVIEW = "force_mqtt"
 CONF_MQTT_REPORTS = "mqtt_reports"
+# Do not inherit consent from the retired transport override or event preview.
+CONF_MQTT_LISTENER = "mqtt_listener"
+CONF_MQTT_LISTENER_TOPICS = "mqtt_listener_topics"
 CONF_SIM_SUFFIX = "include_sim_suffix"
 WIFI_MODES = ("off", "status", "network", "signal", "full")
 CONF_SESSION_UNCONFIRMED = "session_unconfirmed"

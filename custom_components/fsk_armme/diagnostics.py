@@ -19,6 +19,7 @@ from homeassistant.loader import async_get_integration
 from .const import (
     CONF_EXTRA_PARTITIONS,
     CONF_MQTT_BLOCK,
+    CONF_MQTT_LISTENER,
     CONF_PANEL_CODE,
     CONF_SESSION_TIMEOUT,
     DOMAIN,
@@ -26,7 +27,7 @@ from .const import (
 )
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .health import setup_reason
-from .mqtt import MqttEntry, is_mqtt
+from .mqtt import MqttEntry, is_mqtt, listener_blocked
 from .mqtt_trace import last_attempt, mqtt_setup_reason
 from .session_recovery import blocked_reason, session_wait_seconds, timeout_seconds
 
@@ -114,7 +115,10 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Report support and connectivity, never the raw entry or a panel snapshot."""
     integration = await async_get_integration(hass, DOMAIN)
-    packages = await hass.async_add_executor_job(_package_versions, is_mqtt(entry))
+    listening = entry.options.get(CONF_MQTT_LISTENER) in ("communicator", "panel")
+    packages = await hass.async_add_executor_job(
+        _package_versions, is_mqtt(entry) or listening
+    )
     common: dict[str, Any] = {
         "entry_state": entry.state.value,
         "versions": {
@@ -137,6 +141,9 @@ async def async_get_config_entry_diagnostics(
             common["setup_failure_reason"] = mqtt_reason
     if is_mqtt(entry):
         return {**common, "transport": "mqtt", **_mqtt_details(entry)}
+    if listening:
+        common["mqtt_listener"] = entry.options[CONF_MQTT_LISTENER]
+        common["mqtt_listener_blocked"] = listener_blocked(hass, entry.entry_id)
     common.update(
         transport="https",
         session_guard=blocked_reason(entry),

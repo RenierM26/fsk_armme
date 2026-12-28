@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import logging
 import math
 from time import monotonic, perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pyfskelec import (
     ArmMEAuthError,
@@ -85,6 +85,9 @@ from .session_recovery import async_retry_after, blocked_reason, defer_session
 from .transport import PanelTransport
 from .wifi import WifiPolling
 
+if TYPE_CHECKING:
+    from .mqtt import MqttCoordinator
+
 _LOGGER = logging.getLogger(__name__)
 _ACCESS_RECHECK_INTERVAL = timedelta(minutes=5).total_seconds()
 _MONITORING_ACCESS_INTERVAL = timedelta(minutes=15).total_seconds()
@@ -111,6 +114,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     client: AsyncArmMEClient
     device: DeviceSummary
     firmware_version: str | None = None
+    mqtt_listener: MqttCoordinator | None = None
     names: DeviceConfigNames
     capability: DeviceCapability
 
@@ -1246,5 +1250,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     async def async_drain(self) -> None:
         """Stop accepting work and wait for the current transaction to settle."""
         self._closing = True
+        if self.mqtt_listener is not None:
+            await self.mqtt_listener.async_drain()
         async with self._transaction:
             pass

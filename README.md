@@ -8,7 +8,8 @@ bypass on FSK Electronics ArmME (MiFalcon) alarm panels. This unofficial
 integration connects to the ArmME cloud via
 [pyfskelec](https://github.com/RenierM26/pyfskelec). HTTPS supports polling
 and controls. Compatible devices can use [read-only ArmME MQTT](#armme-mqtt)
-instead. Neither mode requires a local broker.
+instead, or [MQTT events alongside HTTPS](#mqtt-events-alongside-https).
+Neither requires a local broker.
 
 [![Open FSK ArmME in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=RenierM26&repository=fsk_armme&category=integration)
 
@@ -99,18 +100,66 @@ refer to. Review any automations using them before changing partitions.
 ## ArmME MQTT
 
 As in the ArmME app's normal startup, the account's device list selects
-the transport. Only an enabled device explicitly marked `IsRest=false` with an
-unambiguous decimal communicator serial can use MQTT. Account discovery
-still uses HTTPS. You do not need Home Assistant’s MQTT integration.
+the transport for entities. Only an enabled device explicitly marked
+`IsRest=false` with an unambiguous decimal communicator serial can use
+MQTT instead of HTTPS. A numeric serial, failed poll or Wi-Fi change never
+switches the transport. Account discovery still uses HTTPS. You do not need
+Home Assistant’s MQTT integration. Both MQTT modes use the ArmME account
+login over certificate-verified secure WebSockets to ArmME's cloud broker.
 
-**An HTTPS panel does not start an MQTT client.** A numeric serial, a failed
-poll, a Wi-Fi change or missing transport metadata does not switch it to the
-broker. Download diagnostics on a loaded HTTPS entry to see
-`account_transport`: `https` or `unknown`. This is the account's routing
-information, not a test of broker provisioning or cellular connectivity.
+### MQTT events alongside HTTPS
 
-The client connects directly to ArmME’s cloud broker over authenticated,
-certificate-verified secure WebSockets, using the account login. Choose
+**Off by default.** For a loaded HTTPS panel, start listening for
+`fsk_armme_mqtt` in **Developer tools → Events**. Then open **Settings →
+Devices & services → FSK ArmME → Configure → MQTT event listener**:
+
+- **Communicator events** subscribes to Status and Info and requests
+  communicator information. No panel code or Panel subscription.
+- **Panel and communicator events** also opens a second session using the
+  saved panel code, requests partition status and resends the code about
+  every 170 seconds to renew the session. Choose this for alarm events.
+- Optionally select **Extra MQTT event reports** for the passive topics
+  [described below](#mqtt-event-reports). They do not start a listener by
+  themselves. Choose **Off** and save to disconnect and forget those topics.
+
+This adds **events only**. HTTPS remains responsible for every entity,
+firmware, poll and command. MQTT never creates duplicate entities, changes
+the alarm state, requests an HTTPS refresh or sends control commands.
+The listener requires `account_transport: https` (not `unknown`) and a
+unique numeric broker address. The account and access are checked before
+connecting and every two minutes. An HTTPS route does not guarantee the
+broker will deliver data. This is not phone push registration.
+
+A change to the alarm flags of a monitored, authorized partition fires
+a separate `fsk_armme_mqtt` event. For example:
+
+```yaml
+event: alarm
+config_entry_id: example_entry
+partition: 2
+active: true
+causes: [panic]
+initial: false
+```
+
+Filter on `event: alarm` and `active: true` for alerts. `causes` lists the
+reported flags: `alarm`, `panic`, `silent`, `burglar`, `medical` or `other`.
+An alarm already active on the first observation has `initial: true`;
+use `initial: false` to ignore those. Only an observed clear sends
+`active: false` with an empty list. Duplicates, missing rows and disconnects
+are not clears. Unmapped MQTT zone data is not forwarded.
+
+If no usable state arrives within 15 seconds, the listener stops even
+if the broker accepted the subscription. Check `last_mqtt` in diagnostics.
+A failed listener does not reload or disable HTTPS. After an unexpected
+panel session stop, a separate Repair prevents automatic PIN retries.
+Set the listener to **Off**, save, confirm the previous session has ended,
+then opt in again. Saving replacement HTTPS credentials turns the listener
+off. Test event delivery on your hardware before relying on it.
+
+### MQTT as the primary transport
+
+For an account device explicitly routed to MQTT, choose
 one of these **read-only** modes on the MQTT setup screen:
 
 - **Leave the panel code blank** for communicator diagnostics. No panel
@@ -186,7 +235,8 @@ The local event also includes Home Assistant's `config_entry_id`. Reports
 exclude broker paths, raw messages, credentials, serials, SIM digits, network
 names and addresses. Home Assistant may retain events in history.
 
-**Upgrading from a PR #21 preview:** The listener alongside HTTPS is retired;
+**Upgrading from a PR #21 preview:** Old listener and report options never
+enable the new listener on HTTPS. Opt in again under **Configure**.
 HTTPS polling and controls continue as configured. If you previously chose
 **MQTT only** for an HTTPS panel, the entry stays stopped. Confirm that the
 old session ended, then use **Reconfigure** with your password and panel

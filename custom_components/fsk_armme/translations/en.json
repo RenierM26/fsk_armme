@@ -31,7 +31,7 @@
       },
       "reauth_confirm": {
         "title": "Reauthenticate ArmME",
-        "description": "Update your ArmME credentials. For MQTT devices, leave the panel code blank for communicator data only. Entering a code starts panel monitoring and resends it about every 170 seconds.",
+        "description": "Update your ArmME credentials. For MQTT devices, leave the panel code blank for communicator data only. Entering a code starts panel monitoring and resends it about every 170 seconds. Saving HTTPS credentials turns off the optional MQTT event listener. You can enable it again in Configure.",
         "data": {
           "password": "Password",
           "panel_code": "Panel code"
@@ -39,7 +39,7 @@
       },
       "reconfigure": {
         "title": "Update ArmME credentials",
-        "description": "Enter your account password. For HTTPS, enter the numeric panel code. When restoring a retired MQTT-only preview, verify the previous session ended first; HTTPS resumes in Monitor only mode. For an MQTT device, leave the code blank for communicator data only or enter it to renew a panel session about every 170 seconds.",
+        "description": "Enter your account password. For HTTPS, enter the numeric panel code. When restoring a retired MQTT-only preview, verify the previous session ended first; HTTPS resumes in Monitor only mode. For an MQTT device, leave the code blank for communicator data only or enter it to renew a panel session about every 170 seconds. Saving HTTPS credentials turns off the optional MQTT event listener. You can enable it again in Configure.",
         "data": {
           "password": "Password",
           "panel_code": "Panel code",
@@ -52,7 +52,7 @@
       },
       "confirm_session": {
         "title": "Confirm the previous session ended",
-        "description": "First verify that the previous ArmME session has ended. Enter a replacement panel code if needed, or leave it blank to keep the current code. Confirmation starts a status read without repeating a command.",
+        "description": "First verify that the previous ArmME session has ended. Enter a replacement panel code if needed, or leave it blank to keep the current code. Confirmation starts a status read without repeating a command. Saving HTTPS credentials turns off the optional MQTT event listener. You can enable it again in Configure.",
         "data": {
           "panel_code": "Replacement panel code",
           "session_ended": "I confirmed the previous panel session has ended"
@@ -110,7 +110,9 @@
           "wifi_diagnostics": "Wi-Fi diagnostics",
           "extra_partitions": "Additional partitions to monitor",
           "automatic_discovery": "Discover all assigned partitions",
-          "control_policy": "Control policy"
+          "control_policy": "Control policy",
+          "mqtt_listener": "MQTT event listener",
+          "mqtt_listener_topics": "Extra MQTT event reports"
         },
         "data_description": {
           "read_only": "Block all arm, disarm and bypass commands. Monitoring still uses your saved panel code.",
@@ -118,7 +120,9 @@
           "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
           "wifi_diagnostics": "Check the router and server link every five minutes. Signal bars require a scan every fifteen minutes. Address modes can store the local IP address, gateway and subnet mask in Home Assistant history.",
           "extra_partitions": "Adds read-only zone sensors. Selecting the primary partition here has no effect.",
-          "control_policy": "Monitor only blocks commands. Arm only blocks disarm and bypass. Full enables verified controls, but individual-status panels only support arming. Keep existing limits preserves earlier restrictions."
+          "control_policy": "Monitor only blocks commands. Arm only blocks disarm and bypass. Full enables verified controls, but individual-status panels only support arming. Keep existing limits preserves earlier restrictions.",
+          "mqtt_listener": "Optional second connection to ArmME’s cloud broker using your account credentials. Panel events also send your saved panel code at startup and about every 170 seconds. Listen for fsk_armme_mqtt in Developer tools → Events. HTTPS still handles all entities and controls.",
+          "mqtt_listener_topics": "Only while the listener is enabled. These passive subscriptions may be silent or refused. A refusal stops the listener, not HTTPS."
         }
       },
       "init_mqtt": {
@@ -179,6 +183,13 @@
         "wifi": "Wi-Fi: sections and network count",
         "request": "Request: receipt only",
         "wtt": "WTT: section names only"
+      }
+    },
+    "mqtt_listener": {
+      "options": {
+        "off": "Off",
+        "communicator": "Communicator events (no panel code)",
+        "panel": "Panel and communicator events (use saved panel code)"
       }
     }
   },
@@ -609,6 +620,10 @@
     "mqtt_stopped": {
       "title": "ArmME MQTT monitoring stopped for {entry}",
       "description": "Verify the device, account and connection. For communicator-only monitoring, reload the entry. If a panel code was used, check that the previous session ended and use **Reconfigure** to enter your password and code again. Leave the code blank for communicator diagnostics only. No alarm command was sent. If a broker subscription was refused, try fewer MQTT event reports under **Reconfigure**."
+    },
+    "mqtt_listener_stopped": {
+      "title": "MQTT panel events stopped for {entry}",
+      "description": "The optional MQTT panel session failed or lost access. HTTPS monitoring is independent. Check the last MQTT result in diagnostics. To retry, set MQTT event listener to Off in Configure and save. Verify that the previous session has ended and the panel code is correct before enabling panel events again."
     }
   },
   "services": {

@@ -22,7 +22,12 @@ from pyfskelec.mqtt import (
     watch_armme_panel,
 )
 
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.config_entries import (
+    SIGNAL_CONFIG_ENTRY_CHANGED,
+    ConfigEntry,
+    ConfigEntryChange,
+    ConfigEntryState,
+)
 from homeassistant.const import (
     CONF_PASSWORD,
     CONF_USERNAME,
@@ -35,6 +40,8 @@ from homeassistant.exceptions import (
     ConfigEntryError,
     ConfigEntryNotReady,
 )
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -45,6 +52,8 @@ from .const import (
     CONF_DEVICE_SERIAL,
     CONF_MQTT,
     CONF_MQTT_BLOCK,
+    CONF_MQTT_LISTENER,
+    CONF_MQTT_LISTENER_TOPICS,
     CONF_MQTT_PREVIEW,
     CONF_MQTT_REPORTS,
     CONF_OPEN_REJECTED,
@@ -53,7 +62,7 @@ from .const import (
     CONF_SIM_SUFFIX,
     DOMAIN,
 )
-from .coordinator import ArmmeConfigEntry
+from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .health import FailureReason, MonitoringIncident
 from .mqtt_trace import (
     DIAGNOSTIC_TOPICS,
@@ -86,15 +95,56 @@ def needs_https_restore(entry: ArmmeConfigEntry | MqttEntry) -> bool:
     )
 
 
+def listener_target(device: DeviceSummary) -> DeviceSummary | None:
+    """Adapt an explicitly selected HTTPS device only at the SDK broker boundary."""
+    if device.is_rest is not True or not device.https_eligible:
+        return None
+    # pyfskelec 0.3.11 accepts only the broker route here. Never replace the
+    # discovered device on the entry, the HTTPS coordinator or its commands.
+    target = replace(device, is_rest=False)
+    return target if armme_mqtt_serial(target) else None
+
+
+@callback
+def listener_blocked(hass: HomeAssistant, entry_id: str) -> bool:
+    """An uncertain second PIN session must not be replayed on HA reload."""
+    return (
+        ir.async_get(hass).async_get_issue(DOMAIN, f"mqtt_listener_{entry_id}")
+        is not None
+    )
+
+
+@callback
+def async_setup_listener(hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
+    """Start an opt-in event stream, never a second set of platforms or controls."""
+    mode = entry.options.get(CONF_MQTT_LISTENER)
+    if mode in ("off", "communicator"):
+        ir.async_delete_issue(hass, DOMAIN, f"mqtt_listener_{entry.entry_id}")
+    if mode not in ("communicator", "panel"):
+        return
+    if mode == "panel" and listener_blocked(hass, entry.entry_id):
+        return
+    poller = entry.runtime_data
+    listener = poller.mqtt_listener = MqttCoordinator(hass, entry, events_for=poller)
+    entry.async_create_background_task(
+        hass, listener.async_listen(), "ArmME MQTT events"
+    )
+
+
 def mqtt_device(
-    devices: list[DeviceSummary], device_id: int, serial: str
+    devices: list[DeviceSummary],
+    device_id: int,
+    serial: str,
+    *,
+    alongside: bool = False,
 ) -> DeviceSummary | None:
     """Reject changed or ambiguous device IDs and canonical broker addresses."""
     matches = [d for d in devices if d.device_id == device_id]
     if len(matches) != 1 or not serial or matches[0].serial_no != serial:
         return None
     device = matches[0]
-    key = armme_mqtt_serial(device)
+    target = listener_target(device) if alongside else device
+    key = armme_mqtt_serial(target) if target else None
     # Leading zeroes do not distinguish broker addresses across transports.
     if not key or sum(d.serial_no.lstrip("0") == key for d in devices) != 1:
         return None
@@ -119,13 +169,22 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
     device: DeviceSummary
     firmware_version: str | None = None
 
-    def __init__(self, hass: HomeAssistant, entry: MqttEntry) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: MqttEntry | ArmmeConfigEntry,
+        *,
+        events_for: ArmmeDataUpdateCoordinator | None = None,
+    ) -> None:
         """Keep the synchronous SDK out of the event loop and HA's shared pool."""
         super().__init__(hass, _LOGGER, config_entry=entry, name="ArmME MQTT")
         self.entry = entry
+        self._https = events_for
         self._bound: Mapping[str, Any] = entry.data
         self._options = entry.options
-        self._client: AsyncArmMEClient = create_client(hass)
+        self._client: AsyncArmMEClient = (
+            events_for.client if events_for else create_client(hass)
+        )
         self._stop = Event()
         self._worker = Thread(target=self._watch, name="ArmME MQTT", daemon=True)
         self._ready = asyncio.Event()
@@ -139,8 +198,14 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         self.last_access_check: datetime | None = None
         self.last_communicator_change: datetime | None = None
         self._checking = False
-        self._code: str | None = self._bound.get(CONF_PANEL_CODE)
-        reports = entry.options.get(CONF_MQTT_REPORTS)
+        self._code: str | None = (
+            self._bound.get(CONF_PANEL_CODE)
+            if events_for is None or entry.options.get(CONF_MQTT_LISTENER) == "panel"
+            else None
+        )
+        reports = entry.options.get(
+            CONF_MQTT_LISTENER_TOPICS if events_for else CONF_MQTT_REPORTS
+        )
         if not isinstance(reports, (tuple, list)):
             reports = ()
         self._topics = tuple(
@@ -151,12 +216,15 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                 hass,
                 entry.entry_id,
                 self.panel_monitoring,
-                emit_updates="updates" in reports,
+                emit_updates=events_for is not None or "updates" in reports,
+                emit_alarms=events_for is not None and self.panel_monitoring,
             )
-            if self._topics or "updates" in reports
+            if events_for is not None or self._topics or "updates" in reports
             else None
         )
-        self.include_suffix = entry.options.get(CONF_SIM_SUFFIX) is True
+        self.include_suffix = (
+            events_for is None and entry.options.get(CONF_SIM_SUFFIX) is True
+        )
         self.platforms = [Platform.SENSOR, Platform.BINARY_SENSOR]
         if self._code is not None:
             self.platforms.append(Platform.ALARM_CONTROL_PANEL)
@@ -187,19 +255,57 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         """Return how often account permissions are revalidated."""
         return int(_ACCESS_INTERVAL.total_seconds())
 
+    async def async_listen(self) -> None:
+        """A secondary stream cannot fail or delay HTTPS setup."""
+        if self._stop.is_set():
+            return
+        try:
+            await self.async_start()
+        except ConfigEntryAuthFailed, ConfigEntryError, ConfigEntryNotReady:
+            # async_start has already recorded a sanitized failure.
+            return
+
+    @callback
+    def _check_consent(self, _: ConfigEntryChange, entry: ConfigEntry) -> None:
+        """Stop even a silent worker when options or credentials are replaced."""
+        if entry is self.entry:
+            self._accepting()
+
+    def _matches_https(self, device: DeviceSummary) -> bool:
+        """Never consume a previous grant after an HTTPS access change."""
+        poller = self._https
+        return poller is None or (
+            self.entry.runtime_data is poller
+            and self.entry.unique_id == device.serial_no
+            and poller.device.is_rest is True
+            and poller.device.device_id == device.device_id
+            and poller.device.serial_no == device.serial_no
+            and poller.device.device_type_id == device.device_type_id
+            and Counter(poller.device.partition_access)
+            == Counter(device.partition_access)
+            and poller.visible_partition(poller.partition)
+        )
+
+    @callback
+    def _check_https(self) -> None:
+        """Stop on scope changes even if the broker isn't sending messages."""
+        self._accepting()
+
     async def _resolve(self) -> DeviceSummary:
         device = mqtt_device(
-            await self._client.list_devices(),
-            self._bound[CONF_DEVICE_ID],
-            self._bound[CONF_DEVICE_SERIAL],
+            await (self._https.client if self._https else self._client).list_devices(),
+            int(self._bound[CONF_DEVICE_ID]),
+            self._bound.get(CONF_DEVICE_SERIAL, ""),
+            alongside=self._https is not None,
         )
         if (
-            device is None
+            self._stop.is_set()
+            or self.hass.is_stopping
+            or device is None
             or self.entry.data is not self._bound
             or self.entry.options is not self._options
             or self.entry.unique_id != device.serial_no
-            or self._stop.is_set()
-            or self.hass.is_stopping
+            or not self._matches_https(device)
         ):
             raise _failure("device_or_access_changed")
         return device
@@ -221,9 +327,10 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         else:
             clear_attempt(self.hass, self.entry.entry_id)
         try:
-            await self._client.login_password(
-                self._bound[CONF_USERNAME], self._bound[CONF_PASSWORD]
-            )
+            if self._https is None:
+                await self._client.login_password(
+                    self._bound[CONF_USERNAME], self._bound[CONF_PASSWORD]
+                )
             self.device = await self._resolve()
             self.last_access_check = dt_util.utcnow()
         except ArmMEAuthError:
@@ -248,12 +355,21 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             raise
 
         if self._trace:
-            self._trace.advertised_transport = "mqtt"
+            self._trace.advertised_transport = "https" if self._https else "mqtt"
             self._trace.record("connecting")
 
         self.entry.async_on_unload(
             self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._shutdown)
         )
+        if self._https:
+            self.entry.async_on_unload(
+                self._https.async_add_listener(self._check_https)
+            )
+            self.entry.async_on_unload(
+                async_dispatcher_connect(
+                    self.hass, SIGNAL_CONFIG_ENTRY_CHANGED, self._check_consent
+                )
+            )
         self._worker.start()
         self.entry.async_on_unload(self.async_drain)
         try:
@@ -272,7 +388,8 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         except BaseException:
             await self.async_drain()
             raise
-        async_clear_block(self.hass, self.entry)
+        if self._https is None:
+            async_clear_block(self.hass, self.entry)
 
     def _check_start(self) -> None:
         """Classify the first reading and any worker exit already seen by Core."""
@@ -305,7 +422,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             previous = self.device
             self.device = current
             self.last_access_check = dt_util.utcnow()
-            if (
+            if not self._https and (
                 current.version_com != previous.version_com
                 or current.version_panel != previous.version_panel
                 or current.version_config != previous.version_config
@@ -347,9 +464,12 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
 
     def _consume(self) -> _Exit:
         """Only a normal end requested by Core counts as intentional shutdown."""
+        target = listener_target(self.device) if self._https else self.device
+        if target is None:
+            return "failed"
         with closing(
             watch_armme_panel(
-                self.device,
+                target,
                 email=self._bound[CONF_USERNAME],
                 password=self._bound[CONF_PASSWORD],
                 panel_code=self._code,
@@ -380,9 +500,16 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         """Don't consume an old subscription or strand setup after consent changes."""
         if self._stop.is_set():
             return False
-        if self.entry.options is not self._options or self.hass.is_stopping:
+        if (
+            self.entry.options is not self._options
+            or self.hass.is_stopping
+            or (self._https and self.entry.data is not self._bound)
+        ):
             self._stop.set()
             self._ready.set()
+            return False
+        if not self._matches_https(self.device):
+            self._ended(False, reason=FailureReason.ACCESS_CHANGED)
             return False
         if self.entry.data is not self._bound:
             self._ended(False, reason=FailureReason.DEVICE_MISSING)
@@ -427,6 +554,19 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             return
         if self._code is None:
             snapshot = replace(snapshot, partitions={}, zones={})
+        elif self._https:
+            poller = self._https
+            # MQTT zones carry no verified mapping to HTTPS assignments.
+            snapshot = replace(
+                snapshot,
+                partitions={
+                    n: row
+                    for n, row in snapshot.partitions.items()
+                    if n in (poller.partition, *poller.extra_partitions)
+                    and poller.visible_partition(n)
+                },
+                zones={},
+            )
         elif _restricted(self.device):
             # MQTT zone indices have no verified mapping to partitions.
             snapshot = replace(
@@ -449,7 +589,11 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                 self._trace.startup = startup_details(startup)
             self._trace.update(snapshot, self.data if self._received else None)
         self._received = True
-        self.async_set_updated_data(snapshot)
+        if self._https:
+            # Private delta baseline only. Never notify entities or trigger a poll.
+            self.data = snapshot
+        else:
+            self.async_set_updated_data(snapshot)
         self._ready.set()
 
     @callback
@@ -478,6 +622,26 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             )
         self._stop.set()
         self._ready.set()
+        if self._https:
+            # Do not mutate the entry, reload HTTPS or retry an uncertain PIN.
+            # This independent guard survives restarts until the user opts out.
+            if (
+                self.panel_monitoring
+                and self.hass.config_entries.async_get_entry(self.entry.entry_id)
+                is self.entry
+            ):
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    f"mqtt_listener_{self.entry.entry_id}",
+                    config_entry_id=self.entry.entry_id,
+                    is_fixable=False,
+                    is_persistent=True,
+                    severity=ir.IssueSeverity.WARNING,
+                    translation_key="mqtt_listener_stopped",
+                    translation_placeholders={"entry": self.entry.title},
+                )
+            return
         if self._received and not stopping:
             self.incident.fail(FailureReason.MQTT_DISCONNECTED if lost else reason)
             self.reconnecting = (

@@ -18,7 +18,13 @@ from .api import whole_number
 from .const import DOMAIN, PLATFORMS
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .entity import async_track_firmware
-from .mqtt import MqttCoordinator, MqttEntry, is_mqtt, needs_https_restore
+from .mqtt import (
+    MqttCoordinator,
+    MqttEntry,
+    async_setup_listener,
+    is_mqtt,
+    needs_https_restore,
+)
 from .mqtt_trace import clear_attempt
 from .session_recovery import (
     async_clear_block,
@@ -97,6 +103,7 @@ async def async_setup_entry(
     entry.runtime_data = coordinator
     async_track_firmware(coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    async_setup_listener(hass, entry)
 
 
 async def async_remove_entry(

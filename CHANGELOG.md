@@ -8,9 +8,13 @@
   to [event reports](README.md#mqtt-event-reports) and startup counters in
   `fsk_armme_mqtt` and `last_mqtt` diagnostics. Listen passively for Settings,
   Wifi, Request and WTT. Explain known setup failures in Home Assistant.
-- **PR #21 previews only:** retire both HTTPS transport overrides. The
-  additional listener stops. To restore an MQTT-only override, verify
-  the old session ended and use Reconfigure. HTTPS resumes in Monitor only.
+- Add an opt-in [MQTT event listener](README.md#mqtt-events-alongside-https)
+  under Configure for compatible HTTPS panels. Choose communicator events
+  without a panel code, or include panel alarm events using the saved code.
+  The second connection never supplies entities or controls.
+- **PR #21 previews only:** old options do not enable the new listener.
+  To restore an MQTT-only override, verify the old session ended and use
+  Reconfigure. HTTPS resumes in Monitor only.
 
 - **Breaking change for existing manual entries upgrading from 0.4.0:**
   Explicit partition exclusions apply even with automatic discovery off.

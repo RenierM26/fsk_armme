@@ -3,6 +3,7 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 
+from pyfskelec import PartitionStatus
 from pyfskelec.mqtt import (
     ArmMEMqttDiagnostic,
     ArmMEMqttSnapshot,
@@ -142,6 +143,22 @@ def _diagnostic_details(
     return details
 
 
+def _alarm_flags(row: PartitionStatus) -> list[str]:
+    """Use only the SDK's decoded flags, never the broker status word."""
+    return [
+        name
+        for name, active in (
+            ("alarm", row.alarmed),
+            ("panic", row.panic_alarmed),
+            ("silent", row.silent_alarmed),
+            ("burglar", row.burglar_alarmed),
+            ("medical", row.medical_alarmed),
+            ("other", row.other_alarmed),
+        )
+        if active is True
+    ]
+
+
 def failure_code(error: Exception) -> str:
     """Categorize a known SDK failure without exporting exception details."""
     return _FAILURES.get(str(error), "mqtt_stopped")
@@ -171,6 +188,7 @@ class MqttTrace:
     entry_id: str
     panel_monitoring: bool
     emit_updates: bool = True
+    emit_alarms: bool = False
     advertised_transport: str | None = None
     diagnostic_counts: dict[str, int] = field(default_factory=dict)
     last_diagnostic: dict[str, object] = field(default_factory=dict)
@@ -255,3 +273,29 @@ class MqttTrace:
             "zone_count": len(current.zones),
         }
         self.record("update")
+        if self.emit_alarms and not self.finished:
+            self._alarm_events(current, previous)
+
+    @callback
+    def _alarm_events(
+        self, current: ArmMEMqttSnapshot, previous: ArmMEMqttSnapshot | None
+    ) -> None:
+        """Emit observed flag transitions, not a clear on a missing row or disconnect."""
+        for number, row in current.partitions.items():
+            before = previous.partitions.get(number) if previous else None
+            flags = _alarm_flags(row)
+            if flags == (_alarm_flags(before) if before else []):
+                continue
+            # Event only: do not retain alarm details in the downloadable trace
+            # or replay them on a subsequent diagnostic or connection event.
+            self.hass.bus.async_fire(
+                EVENT_MQTT,
+                {
+                    "config_entry_id": self.entry_id,
+                    "event": "alarm",
+                    "partition": number,
+                    "active": bool(flags),
+                    "causes": flags,
+                    "initial": before is None,
+                },
+            )
