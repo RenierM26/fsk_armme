@@ -151,6 +151,13 @@ different route after a failed read. The diagnostic download shows the two
 capability flags and `poll_health.last_partition_read` (`single` or `bulk`)
 without the panel code or request path.
 
+On these panels, ArmME rechecks the primary assignment on the first poll at
+or after 15 minutes, even if you monitor just one partition. If the account
+loses access to the primary, monitoring pauses for the whole entry, including
+additional partitions. ArmME rechecks access on the first poll at or after
+five minutes and resumes automatically once access returns. Between checks
+it uses the last verified assignments.
+
 Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**:
 
 - **Primary partition** keeps the existing zone IDs. Changing it redirects
@@ -302,8 +309,10 @@ sessions, scans or subscriptions.
   bars still expire after 15 minutes. A deferred scan waits for the existing
   cooldown; it does not represent a failed request.
 - **MQTT:** **Last communicator change** records changes in communicator
-  data, not a heartbeat. A quiet device can stay connected. A partition-only
-  update does not advance this timestamp. No monitoring statistics survive a
+  data, not a heartbeat. A quiet device can stay connected. The two-minute
+  access check also refreshes panel firmware and configuration version when
+  reported. Neither version changes nor partition-only updates advance the
+  communicator timestamp. No monitoring statistics survive a
   reload; the session safeguards and scan limit are independent.
 
 For support, use **Settings → Devices & services → FSK ArmME → ⋮ → Download

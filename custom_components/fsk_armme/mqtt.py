@@ -205,8 +205,17 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                 or current.device_type_id != self.device.device_type_id
             ):
                 self._ended(False)
-            else:
-                self.last_access_check = dt_util.utcnow()
+                return
+
+            previous = self.device
+            self.device = current
+            self.last_access_check = dt_util.utcnow()
+            if (
+                current.version_panel != previous.version_panel
+                or current.version_config != previous.version_config
+            ):
+                # Account metadata can change without a new communicator frame.
+                self.async_update_listeners()
         except ArmMEAuthError, ArmMERequestError, ConfigEntryError:
             if not self._stop.is_set():
                 self._ended(False)

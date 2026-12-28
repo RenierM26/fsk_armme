@@ -72,7 +72,7 @@ from .wifi import WifiPolling
 
 _LOGGER = logging.getLogger(__name__)
 _ACCESS_RECHECK_INTERVAL = timedelta(minutes=5).total_seconds()
-_EXTRA_ACCESS_INTERVAL = timedelta(minutes=15).total_seconds()
+_MONITORING_ACCESS_INTERVAL = timedelta(minutes=15).total_seconds()
 
 type ArmmeConfigEntry = ConfigEntry[ArmmeDataUpdateCoordinator]
 type Mode = Literal["stay", "away", "sleep", "disarm"]
@@ -310,8 +310,36 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             if number in self.extra_partitions
         }
 
+    @property
+    def _single_partition_only(self) -> bool:
+        """Whether discovery selects individual reads instead of a bulk report."""
+        return (
+            self.capability.partition_status
+            and not self.capability.partition_all_status
+        )
+
+    def _check_primary_access(self) -> None:
+        """Never start a batch whose required primary read would be denied."""
+        if not self._single_partition_only or self.device.has_partition_access(
+            self.partition
+        ):
+            return
+
+        # This is a confirmed denial, not a transport error. Keep the login.
+        self._recheck_access_within(_ACCESS_RECHECK_INTERVAL)
+        raise UpdateFailed(
+            translation_domain=DOMAIN,
+            translation_key="invalid_partition",
+            # A reloaded entry has no normal polling timer until setup succeeds.
+            retry_after=(
+                _ACCESS_RECHECK_INTERVAL
+                if self.entry.state is ConfigEntryState.SETUP_IN_PROGRESS
+                else None
+            ),
+        )
+
     def _schedule_access_recheck(self, snapshot: MonitoringSnapshot) -> None:
-        """Recheck monitored extras periodically and denied targets sooner."""
+        """Recheck individually requested partitions and denied targets sooner."""
         targets = (
             self.partition,
             *self._entry_options.get(CONF_EXTRA_PARTITIONS, ()),
@@ -323,12 +351,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             and not self.device.has_partition_access(n)
             for n in targets
         ):
-            interval = _ACCESS_RECHECK_INTERVAL
-        elif self._entry_options.get(CONF_EXTRA_PARTITIONS):
-            interval = _EXTRA_ACCESS_INTERVAL
-        else:
-            return
+            self._recheck_access_within(_ACCESS_RECHECK_INTERVAL)
+        elif snapshot.single_partition is not None or self._entry_options.get(
+            CONF_EXTRA_PARTITIONS
+        ):
+            self._recheck_access_within(_MONITORING_ACCESS_INTERVAL)
 
+    def _recheck_access_within(self, interval: float) -> None:
         # A newly reported denial can bring the check forward. Ordinary
         # polls must never push an existing deadline further into the future.
         deadline = monotonic() + interval
@@ -441,6 +470,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 await self._async_setup(recheck_access=not self._needs_rediscovery)
                 if self.entry.state is not ConfigEntryState.LOADED:
                     raise UpdateFailed("Entry changing")
+            self._check_primary_access()
             pin = self.entry.data[CONF_PANEL_CODE]
             try:
                 extra: dict[int, tuple[ZoneStatus, ...]] = {}
@@ -490,6 +520,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     if self._needs_rediscovery:
                         targets = self.extra_partitions
                         await self._async_setup()
+                        self._check_primary_access()
                         if self.extra_partitions != targets:
                             # Do not combine rows from different access scopes.
                             raise UpdateFailed("Monitored partitions changed")
@@ -637,10 +668,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             return "read_only"
         # A targeted observation is not a full report for verified commands.
         # Check both sides of a capability change until the next fresh poll.
-        if (
-            self.capability.partition_status
-            and not self.capability.partition_all_status
-        ) or (self.data is not None and self.data.single_partition is not None):
+        if self._single_partition_only or (
+            self.data is not None and self.data.single_partition is not None
+        ):
             return "single_partition_monitoring"
         return control_blocked_reason(self.device, self.capability, partition)
 

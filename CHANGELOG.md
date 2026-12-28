@@ -8,6 +8,11 @@
   configured primary and accessible extras by their actual numbers. This
   adds no controls or extra sessions. The diagnostic download includes the
   advertised status flags and the last successful read route.
+- Recheck primary access on the single-partition route after 15 minutes,
+  even without extra partitions. A denied primary stops the whole batch
+  before opening a session. Recheck after five minutes on the existing login.
+- Refresh MQTT panel firmware and configuration version on successful
+  account checks without counting them as communicator activity.
 
 - Add [monitoring health](README.md#monitoring-health) for both transports,
   optional panel details, communicator AC failure and separate outcomes for

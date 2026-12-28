@@ -675,3 +675,67 @@ async def test_mqtt_health_after_loss(
         )
     )
     assert len(broker.clients) == 1
+
+
+async def test_mqtt_versions_follow_account_checks(
+    hass: HomeAssistant, panel: Panel, broker: Broker
+) -> None:
+    """Refresh old and newly reported versions without simulating broker activity."""
+    panel.devices[0]["VersionPanel"] = "v1"
+    broker.messages.put(("Status", _STATUS))
+    entry = await enroll(hass)
+    current = entry.runtime_data
+    assert reading(hass, "panel_firmware") == "v1"
+    assert entity(hass, "configuration_version") is None
+    changed_at = current.last_communicator_change
+    assert changed_at is not None
+    (client,) = broker.clients
+    client.publish.reset_mock()
+    panel.calls.clear()
+    panel.devices[0].update(VersionPanel="v2", VersionConfig="config-1")
+    notified = Mock()
+    remove = current.async_add_listener(notified)
+    try:
+        await current._check_access(datetime.now(UTC))
+        await hass.async_block_till_done()
+        assert reading(hass, "panel_firmware") == "v2"
+        assert reading(hass, "configuration_version") == "config-1"
+        notified.assert_called_once_with()
+        notified.reset_mock()
+        await current._check_access(datetime.now(UTC))
+        notified.assert_not_called()
+        panel.devices[0]["VersionConfig"] = "config-2"
+        await current._check_access(datetime.now(UTC))
+        assert reading(hass, "configuration_version") == "config-2"
+        notified.assert_called_once_with()
+        notified.reset_mock()
+        panel.devices[0]["VersionPanel"] = "v3"
+        await current._check_access(datetime.now(UTC))
+        assert reading(hass, "panel_firmware") == "v3"
+        notified.assert_called_once_with()
+    finally:
+        remove()
+    assert current.last_communicator_change == changed_at
+    assert panel.calls == {"list": 4}
+    client.publish.assert_not_called()
+
+
+async def test_mqtt_reject_versions_with_changed_access(
+    hass: HomeAssistant, panel: Panel, broker: Broker
+) -> None:
+    """Do not publish metadata from an account response that stops the stream."""
+    panel.devices[0]["VersionPanel"] = "approved"
+    broker.messages.put(("Status", _STATUS))
+    entry = await enroll(hass)
+    current = entry.runtime_data
+    panel.devices[0].update(
+        PartitionAccess=[{"Partition": 7}],
+        VersionPanel="changed",
+        VersionConfig="unverified",
+    )
+    await current._check_access(datetime.now(UTC))
+    await hass.async_block_till_done()
+    assert reading(hass, "connection_status") == "mqtt_stopped"
+    assert reading(hass, "panel_firmware") == "approved"
+    assert entity(hass, "configuration_version") is None
+    assert not panel.calls["Open"]

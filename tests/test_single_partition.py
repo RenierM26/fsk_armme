@@ -320,3 +320,106 @@ async def test_single_zone_failure(hass: HomeAssistant, panel: Panel) -> None:
     assert panel.calls["Open"] == panel.calls["Close"] == 1
     assert not panel.calls["PartitionStatusAll"]
     assert not hass.states.async_all("alarm_control_panel")
+
+
+@pytest.mark.parametrize("with_extra", [False, True], ids=["primary", "with-extra"])
+async def test_single_primary_revoked_and_restored(
+    hass: HomeAssistant, panel: Panel, monkeypatch: pytest.MonkeyPatch, with_extra: bool
+) -> None:
+    """A denied primary stops the whole batch until a fresh assignment check."""
+    now = 1000.0
+    monkeypatch.setattr(coordinator, "monotonic", lambda: now)
+    single_only(panel)
+    entry = await enroll(hass, 7)
+    if with_extra:
+        await configure(
+            hass, entry, partition="7", extra_partitions=["1"], read_only=True
+        )
+    current = entry.runtime_data
+    primary = alarm(hass, 7)
+    assert require_state(hass, primary).state == "disarmed"
+    expected = [1, 7] if with_extra else [7]
+
+    panel.paths.clear()
+    panel.calls.clear()
+    now += 899
+    await current.async_refresh()
+    assert panel.calls.get("list", 0) == 0
+    assert targets(panel) == targets(panel, "ZoneStatus") == expected
+
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 1}]
+    panel.partitions[6]["AwayArmed"] = True
+    panel.calls.clear()
+    panel.paths.clear()
+    for elapsed in (1, 30, 30):
+        now += elapsed
+        await current.async_refresh()
+    assert (panel.calls["list"], panel.calls["Token"], panel.calls["Open"]) == (1, 0, 0)
+    assert targets(panel) == targets(panel, "ZoneStatus") == []
+    assert require_state(hass, primary).state == "unavailable"
+    assert require_state(hass, sensor(hass, "zone-1")).state == "unavailable"
+    if with_extra:
+        assert require_state(hass, alarm(hass, 1)).state == "unavailable"
+        assert (
+            require_state(hass, sensor(hass, "partition-1-zone-1")).state
+            == "unavailable"
+        )
+
+    panel.devices[0]["PartitionAccess"] = [{"Partition": -1}]
+    panel.calls.clear()
+    now += 239
+    await current.async_refresh()
+    assert not panel.calls
+    now += 1
+    await current.async_refresh()
+    assert panel.calls["list"] == 1
+    assert not panel.calls["Token"]
+    assert targets(panel) == targets(panel, "ZoneStatus") == expected
+    assert panel.calls["Open"] == panel.calls["Close"] == len(expected)
+    assert require_state(hass, primary).state == "armed_away"
+    if with_extra:
+        assert require_state(hass, alarm(hass, 1)).state == "disarmed"
+
+
+async def test_single_primary_denied_at_reload(
+    hass: HomeAssistant, panel: Panel
+) -> None:
+    """An existing entry with a denied primary must retry without reading extras."""
+    single_only(panel)
+    entry = await enroll(hass, 7)
+    await configure(hass, entry, partition="7", extra_partitions=["1"], read_only=True)
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 1}]
+    panel.calls.clear()
+    panel.paths.clear()
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert_entry_state(entry, ConfigEntryState.SETUP_RETRY)
+    assert panel.calls["list"] == 1
+    assert not panel.calls["Open"]
+    assert targets(panel) == targets(panel, "ZoneStatus") == []
+
+
+async def test_single_primary_denied_during_rediscovery(
+    hass: HomeAssistant, panel: Panel
+) -> None:
+    """Rediscovery after an extra read may revoke the primary but not the extras."""
+    single_only(panel)
+    panel.devices[0]["PartitionAccess"] = [{"Partition": -1}]
+    entry = await enroll(hass, 7)
+    await configure(
+        hass, entry, partition="7", extra_partitions=["1", "2"], read_only=True
+    )
+    assert entry.runtime_data.extra_partitions == (1, 2)
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 1}, {"Partition": 2}]
+    panel.fail["ZoneStatus"] = 503, {}
+    panel.calls.clear()
+    panel.paths.clear()
+    await entry.runtime_data.async_refresh()
+    assert panel.calls["list"] == 1
+    assert panel.calls["Open"] == panel.calls["Close"] == 1
+    assert targets(panel) == targets(panel, "ZoneStatus") == [1]
+    assert require_state(hass, alarm(hass, 7)).state == "unavailable"
+    panel.fail.clear()
+    panel.calls.clear()
+    await entry.runtime_data.async_refresh()
+    assert not panel.calls
