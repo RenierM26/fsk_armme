@@ -438,8 +438,15 @@ async def test_mqtt_no_pin_retry_when_stream_rejects_renewal(
     assert broker.clients[0].publish.call_count == 3
 
 
+@pytest.mark.parametrize(
+    "terminal",
+    [
+        pytest.param(("Panel", b'{"CON":{"STA":false,"ERR":5}}'), id="refusal"),
+        pytest.param(None, id="network-loss"),
+    ],
+)
 async def test_mqtt_drain_during_terminal_disconnect(
-    hass: HomeAssistant, broker: Broker
+    hass: HomeAssistant, broker: Broker, terminal: Frame
 ) -> None:
     """A terminal worker result must reach Core before an options reload completes."""
     broker.messages.put(("Panel", _PST))
@@ -457,7 +464,7 @@ async def test_mqtt_drain_during_terminal_disconnect(
 
     client.disconnect.side_effect = disconnect
     broker.next_messages.put(("Panel", _PST))
-    broker.messages.put(("Panel", b'{"CON":{"STA":false,"ERR":5}}'))
+    broker.messages.put(terminal)
     await asyncio.wait_for(disconnecting.wait(), timeout=3)
     result = await options.async_configure(
         form["flow_id"], {"include_sim_suffix": True}

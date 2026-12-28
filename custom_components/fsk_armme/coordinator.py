@@ -115,8 +115,12 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             entry.options.get(CONF_COM_INTERVAL, COMMUNICATOR_INTERVAL.total_seconds())
         )
         self.wifi = WifiPolling(
-            hass, entry.entry_id, entry.options.get(CONF_WIFI, "off")
+            hass,
+            entry.entry_id,
+            entry.options.get(CONF_WIFI, "off"),
+            self._signal_expired,
         )
+        entry.async_on_unload(self.wifi.async_clear_signal)
         self._transport = PanelTransport(
             hass, self.wifi.scan_sent if self.wifi.scans_enabled else None
         )
@@ -137,6 +141,15 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             ]
             | None
         ) = None
+
+    @callback
+    def _signal_expired(self) -> None:
+        """Expire only the bars, without changing poll timing or availability."""
+        if self.data is not None and self.data.wifi is not None:
+            self.data = replace(
+                self.data, wifi=replace(self.data.wifi, signal_bars=None)
+            )
+        self.async_update_listeners()
 
     @callback
     def async_update_listeners(self) -> None:

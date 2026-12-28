@@ -1,6 +1,6 @@
 # Run against the newest stable Core. Keep the minimum in sync with hacs.json.
 homeassistant>=2026.12.3
-pyfskelec[async,mqtt]==0.3.7
+pyfskelec[async,mqtt]@https://github.com/RenierM26/pyfskelec/archive/589db6d0054e629684837bf37d384bb67f021a8b.zip#sha256=cfc53581ae7281b6bd7277b12d42ad2a1d39763a05a716143bac3032097d8fe1
 pytest>=9
 pytest-asyncio>=1
 pytest-cov>=7

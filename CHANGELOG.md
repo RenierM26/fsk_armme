@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Use [pyfskelec 0.3.7](https://pypi.org/project/pyfskelec/0.3.7/) with
-  async and MQTT support. Home Assistant installs it automatically.
+- Test with the [pyfskelec MQTT fix](https://github.com/RenierM26/pyfskelec/pull/40)
+  so a disconnect during reload cannot silently cause another PIN submission.
 - Add [read-only cloud MQTT monitoring](README.md#armme-mqtt) for explicitly
   non-REST devices. The default requires no panel code. Opt in to panel
   monitoring for partition states and panel-wide zone activity. A failed
@@ -23,6 +23,8 @@
   configured network. Missing readings do not imply cellular failover.
 - Keep the 15-minute scan limit across entry reloads and failed session
   closures. Keep unexpired bars when status expires during a normal poll.
+  Expire old bars locally even between polls. A cancelled replacement scan
+  does not renew a previous reading.
 - No upgrade steps. Diagnostics default to **Off**. Existing entity IDs,
   automations, permissions, commands and recovery are unchanged. Enabling
   diagnostics adds requests inside normal primary polls, not extra sessions.

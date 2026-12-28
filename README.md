@@ -64,9 +64,9 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs the SDK automatically. This branch uses
-[pyfskelec 0.3.7](https://pypi.org/project/pyfskelec/0.3.7/) with async and
-MQTT support. Release 0.4.0 uses SDK 0.3.6. No manual SDK update is needed.
+Home Assistant installs the SDK automatically. This development branch
+pins a [pyfskelec preview](https://github.com/RenierM26/pyfskelec/pull/40)
+for reliable MQTT disconnect reporting. Release 0.4.0 uses SDK 0.3.6.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
@@ -123,7 +123,8 @@ Broker failures before the first reading and refusals stop monitoring.
 Access is rechecked every two minutes. A failed check or a changed partition
 or role stops monitoring; a different order of the same assignments does not.
 If a panel code was used, automatic reconnect is blocked after an unexpected
-stop. Check that the session ended, then use
+stop, including a loss detected while the entry is reloading. Check that
+the session ended, then use
 **Reconfigure** to enter credentials again. Leaving the code blank switches
 to communicator-only monitoring. This is separate from HTTPS session recovery.
 
@@ -193,8 +194,10 @@ guessing which radio or SIM is in use.
 
 **Wi-Fi signal** shows the configured network's strength in bars (up to four),
 not a percentage or dBm. A signal reading lasts up to 15 minutes independently
-of the five-minute status refresh. A failed router check clears it sooner.
-Readings are published only after the session closes successfully. Reloading
+of the five-minute status refresh. Home Assistant clears expired bars locally,
+even if the next poll is an hour away. A failed router check clears them
+sooner. A cancelled scan cannot extend the previous reading. Readings are
+published only after the session closes successfully. Reloading
 clears the readings, so bars may be unavailable until the next allowed scan.
 Network names and scan results are not saved. Missing or expired readings
 are unavailable, not zero.

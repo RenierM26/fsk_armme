@@ -391,3 +391,113 @@ async def test_wifi_only_dispatched_scans_count(
     assert reading(hass, "wifi_signal") == (
         "unavailable" if endpoint == "Scan" else "2"
     )
+
+
+async def test_cancelled_scan_does_not_renew_signal(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, radio: RecoveryClock
+) -> None:
+    """Cancelling Close consumes the scan budget, not a new signal lifetime."""
+    await configure(hass, entry, wifi_diagnostics="signal")
+    assert reading(hass, "wifi_signal") == "2"
+    panel.fail["Scan"] = (200, [{"SSID": "test-network", "Strength": 4}])
+    radio.now += 900
+    panel.pause = "Close"
+    async with asyncio.timeout(8):
+        poll = asyncio.create_task(entry.runtime_data.async_refresh())
+        await panel.started.wait()
+        poll.cancel()
+        await asyncio.sleep(0)
+        panel.resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await poll
+    assert panel.calls["Scan"] == 2
+    assert reading(hass, "wifi_signal") == "unavailable"
+
+    for elapsed in (30, 600):
+        radio.now += elapsed
+        await entry.runtime_data.async_refresh()
+        assert entry.runtime_data.last_update_success
+        assert panel.calls["Scan"] == 2
+        assert reading(hass, "wifi_signal") == "unavailable"
+
+    radio.now += 300
+    await entry.runtime_data.async_refresh()
+    assert panel.calls["Scan"] == 3
+    assert reading(hass, "wifi_signal") == "4"
+
+
+async def test_signal_expires_between_polls(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    radio: RecoveryClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hourly polling must not keep old bars visible or require a new session."""
+    monkeypatch.setattr(wifi, "async_call_later", radio.schedule)
+    await configure(hass, entry, wifi_diagnostics="signal", update_interval=3600)
+    before = panel.calls.copy()
+    await radio.advance(hass, 899)
+    assert reading(hass, "wifi_signal") == "2"
+    await radio.advance(hass, 1)
+    assert reading(hass, "wifi_signal") == "unavailable"
+    assert require_state(hass, GARAGE).state == "disarmed"
+    assert entry.runtime_data.last_update_success
+    current = entry.runtime_data.data.wifi
+    assert current is not None and current.signal_bars is None
+    assert panel.calls == before
+
+
+@pytest.mark.parametrize("event", ["reload", "router-loss"])
+async def test_signal_timer_cleanup(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    radio: RecoveryClock,
+    monkeypatch: pytest.MonkeyPatch,
+    event: str,
+) -> None:
+    """Reload or an invalid reading cancels the previous local expiry."""
+    monkeypatch.setattr(wifi, "async_call_later", radio.schedule)
+    await configure(hass, entry, wifi_diagnostics="signal")
+    assert list(radio.timers.values()) == [radio.now + 900]
+    await radio.advance(hass, 300)
+    if event == "reload":
+        assert await hass.config_entries.async_reload(entry.entry_id)
+    else:
+        panel.fail["ConnectionStatus"] = (200, {"Succeeded": False})
+        await entry.runtime_data.async_refresh()
+    assert not radio.timers
+    assert reading(hass, "wifi_signal") == "unavailable"
+    assert panel.calls["Scan"] == 1
+
+
+async def test_signal_timer_during_replacement_close(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    radio: RecoveryClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Old bars expire during Close, and its delay does not extend new bars."""
+    monkeypatch.setattr(wifi, "async_call_later", radio.schedule)
+    await configure(hass, entry, wifi_diagnostics="full")
+    panel.fail["Scan"] = (200, [{"SSID": "test-network", "Strength": 4}])
+    radio.now += 900
+    panel.pause = "Close"
+    poll = asyncio.create_task(entry.runtime_data.async_refresh())
+    try:
+        await asyncio.wait_for(panel.started.wait(), timeout=2)
+        assert panel.calls["Scan"] == 2
+        await radio.advance(hass, 15)
+        assert reading(hass, "wifi_signal") == "unavailable"
+    finally:
+        panel.resume.set()
+        await poll
+    before = panel.calls.copy()
+    await radio.advance(hass, 884)
+    assert reading(hass, "wifi_signal") == "4"
+    await radio.advance(hass, 1)
+    assert reading(hass, "wifi_signal") == "unavailable"
+    assert not radio.timers
+    assert panel.calls == before
