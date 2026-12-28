@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Reuse one SDK view across listeners until readings, scope or metadata
-  change. With [pyfskelec #51](https://github.com/RenierM26/pyfskelec/pull/51),
+  change. With [pyfskelec 0.3.11](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.11),
   verified HTTPS commands check capabilities once instead of twice. Each
   command still checks identity, labels, access and local policy before
   opening the panel and verifies the requested state after a write.
@@ -21,7 +21,7 @@
 - On HTTPS panels without zone assignment support, automatic discovery
   requests the primary zone list once per poll instead of fetching and
   repeating it for every partition. This uses selective reads from
-  [pyfskelec #50](https://github.com/RenierM26/pyfskelec/pull/50).
+  [pyfskelec 0.3.11](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.11).
   Explicit manual feeds, alarm monitoring and bypass targets are unchanged.
   [Review old automatic copies](README.md#monitoring-options) before updating:
   they stop reporting but are not deleted or reassigned.
