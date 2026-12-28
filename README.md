@@ -296,8 +296,10 @@ sessions, scans or subscriptions.
 - **After an outage:** Check the failure start time and the most recent reason.
   For example, a connection failure before sending Open is different from an
   unconfirmed session closure. Failed polls do not move the start time. The
-  first successful HTTPS poll records when monitoring was restored. These
-  details describe monitoring, not the outcome of an alarm command. They reset
+  first successful HTTPS poll records when monitoring was restored. A cancelled
+  poll counts as a failed poll and reports a confirmed code refusal or an
+  unconfirmed session if present. Cancellation alone does not establish a
+  network fault. These details describe monitoring, not commands. They reset
   on reload, including when MQTT reconnects through a fresh setup.
 - **HTTPS:** Check **Consecutive failed polls** and **Last communicator update**.
   A cached response does not advance the timestamp. A successful poll resets
@@ -334,13 +336,14 @@ access check.
 
 - **Missing HTTPS readings:** Check `partition_monitoring` for the last verified
   primary assignment, whether the primary is reporting, and how many extra
-  partitions are configured, eligible and reporting. A failed poll never counts
-  cached rows as reporting. The access countdown is when a check becomes due
+  partitions are configured, eligible and reporting. An extra needs both a
+  successful read and a row in the final partition status. A failed poll never
+  counts cached rows as reporting. The access countdown is when a check becomes due
   on a normal poll, not a scheduled poll or authorization to send a command.
 - **Missing entities:** Choose **Download diagnostics** on the **device** for
   an additional `entity_summary` by platform. It distinguishes disabled
-  entities from enabled ones with no state in Home Assistant, unknown or
-  unavailable readings, and those reporting a value. The diagnostic count
+  entities from those not loaded (no state or a restored placeholder), unknown
+  or unavailable readings, and entities reporting a value. The diagnostic count
   is a subset of the total. Only registered entities are counted.
 
 ArmME's data excludes credentials, identifiers (including SIM suffixes),

@@ -67,7 +67,7 @@ from .const import (
     DOMAIN,
     MIN_UPDATE_INTERVAL,
 )
-from .health import MonitoringIncident, poll_reason
+from .health import FailureReason, MonitoringIncident, poll_reason
 from .session_recovery import async_retry_after, blocked_reason, defer_session
 from .transport import PanelTransport
 from .wifi import WifiPolling
@@ -379,6 +379,16 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         if self._refresh_access_at is None or deadline < self._refresh_access_at:
             self._refresh_access_at = deadline
 
+    @callback
+    def _record_poll_failure(self, reason: FailureReason) -> None:
+        """Record the incident before Core publishes the change in availability."""
+        self.incident.fail(reason)
+        self.poll_health.consecutive_failures += 1
+        # Core skips listeners on consecutive errors, even if a cancelled
+        # poll has just settled with a new session or code block.
+        if not self.last_update_success:
+            async_dispatcher_send(self.hass, self.poll_signal)
+
     async def _async_update_data(self) -> MonitoringSnapshot:
         """Let the SDK own open/read/close, including cancellation and optional COM."""
         started = perf_counter()
@@ -388,18 +398,18 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         except asyncio.CancelledError:
             # Core re-raises cancellation without notifying entities, even when
             # it sets last_update_success to False. Publish before that happens.
-            key = blocked_reason(self.entry) or "cannot_connect"
-            self.async_set_update_error(
-                HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
+            guard = blocked_reason(self.entry)
+            error = HomeAssistantError(
+                translation_domain=DOMAIN, translation_key=guard or "cannot_connect"
             )
+            # Cancellation alone is not evidence of a network failure.
+            self._record_poll_failure(
+                poll_reason(error) if guard else FailureReason.POLL_FAILED
+            )
+            self.async_set_update_error(error)
             raise
         except (HomeAssistantError, OSError) as err:
-            self.incident.fail(poll_reason(err))
-            health.consecutive_failures += 1
-            # Core does not notify listeners on consecutive errors. The
-            # latest failure may also have set a new session or code block.
-            if not self.last_update_success:
-                async_dispatcher_send(self.hass, self.poll_signal)
+            self._record_poll_failure(poll_reason(err))
             raise
         else:
             health.last_success = dt_util.utcnow()

@@ -9,6 +9,7 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
     EntityCategory,
+    EntityStateAttribute,
     __version__ as core_version,
 )
 from homeassistant.core import HomeAssistant
@@ -134,7 +135,11 @@ async def async_get_config_entry_diagnostics(
             and snapshot.partition_available,
             "extras_configured": len(entry.options.get(CONF_EXTRA_PARTITIONS, ())),
             "extras_eligible": len(coordinator.extra_partitions),
-            "extras_reporting": len(coordinator.extra_zones)
+            # A later bulk report may omit an extra whose zone read succeeded.
+            "extras_reporting": sum(
+                coordinator.partition_status(number) is not None
+                for number in coordinator.extra_zones
+            )
             if coordinator.last_update_success
             else 0,
             "access_check_due_in_seconds": coordinator.access_recheck_seconds,
@@ -229,7 +234,9 @@ async def async_get_device_diagnostics(
             counts["diagnostic"] += 1
         if row.disabled_by is not None:
             counts["disabled"] += 1
-        elif (state := hass.states.get(row.entity_id)) is None:
+        elif (state := hass.states.get(row.entity_id)) is None or state.attributes.get(
+            EntityStateAttribute.RESTORED
+        ):
             counts["not_loaded"] += 1
         elif state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
             counts[state.state] += 1

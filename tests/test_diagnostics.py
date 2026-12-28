@@ -1,5 +1,6 @@
 """Exercise ArmME's local monitoring summaries in a real Home Assistant registry."""
 
+import asyncio
 from datetime import datetime
 import json
 from unittest.mock import Mock
@@ -15,6 +16,7 @@ from custom_components.fsk_armme.diagnostics import (
 )
 from custom_components.fsk_armme.health import FailureReason, poll_reason
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EntityStateAttribute
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
@@ -24,8 +26,8 @@ from .conftest import PANEL, USER, Panel, require_state
 from .test_automatic_recovery import RecoveryClock
 from .test_connectivity import fail_connections
 from .test_health import _entity
-from .test_monitoring import configure
-from .test_single_partition import enroll, single_only
+from .test_monitoring import configure, sensor
+from .test_single_partition import alarm, enroll, single_only
 
 
 def _panel_device(hass: HomeAssistant, entry: ArmmeConfigEntry) -> dr.DeviceEntry:
@@ -285,3 +287,131 @@ async def test_download_does_not_start_recovery(
     assert report["session_wait_remaining_seconds"] == 30
     assert report["setup_failure_reason"] == "session"
     assert not panel.calls
+
+
+async def test_restored_entities_after_failed_reload(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Restored placeholders belong to unloaded entities, not an active outage."""
+    device = _panel_device(hass, entry)
+    connection = _entity(hass, "connection_status")
+    panel.devices[0]["SerialNo"] = "replacement-serial"
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    placeholder = require_state(hass, connection)
+    assert placeholder.state == "unavailable"
+    assert placeholder.attributes[EntityStateAttribute.RESTORED]
+    panel.calls.clear()
+    report = await async_get_device_diagnostics(hass, entry, device)
+    sensors = report["entity_summary"]["sensor"]
+    assert sensors["disabled"] == 2
+    assert (sensors["not_loaded"], sensors["unavailable"]) == (8, 0)
+    assert not panel.calls
+
+
+async def test_extra_missing_from_final_bulk_status(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """An earlier zone read cannot overrule the final partition report."""
+    await configure(hass, entry, partition="1", extra_partitions=["2"])
+    extra_alarm = alarm(hass, 2)
+    extra_zone = sensor(hass, "partition-2-zone-1")
+    assert require_state(hass, extra_alarm).state == "disarmed"
+    assert require_state(hass, extra_zone).state == "on"
+    panel.calls.clear()
+    panel.pause = "Close"
+    async with asyncio.timeout(8):
+        poll = asyncio.create_task(entry.runtime_data.async_refresh())
+        await panel.started.wait()
+        # The extra read is complete, but the primary bulk read has not started.
+        row = panel.partitions.pop()
+        panel.resume.set()
+        await poll
+    assert panel.calls["PartitionStatusAll"] == panel.calls["ZoneStatus"] == 2
+    assert panel.calls["Open"] == panel.calls["Close"] == 2
+    assert entry.runtime_data.last_update_success
+    assert require_state(hass, extra_alarm).state == "unavailable"
+    assert require_state(hass, extra_zone).state == "unavailable"
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    summary = report["partition_monitoring"]
+    assert summary["primary_reporting"]
+    assert summary["extras_eligible"] == 1
+    assert summary["extras_reporting"] == 0
+    panel.partitions.append(row)
+    await entry.runtime_data.async_refresh()
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    assert report["partition_monitoring"]["extras_reporting"] == 1
+    assert require_state(hass, extra_zone).state == "on"
+
+
+@pytest.mark.parametrize(
+    ("stage", "reply", "status", "reason"),
+    [
+        pytest.param("Close", (503, {}), "session", "session", id="unconfirmed-close"),
+        pytest.param(
+            "Open",
+            (200, {"Succeeded": False}),
+            "open_rejected",
+            "open_rejected",
+            id="refused-open",
+        ),
+        pytest.param("Close", None, "poll_failed", "poll_failed", id="clean-close"),
+    ],
+)
+@pytest.mark.parametrize(
+    "recovered", [True, False], ids=["new-outage", "repeat-failure"]
+)
+async def test_cancelled_poll_incident(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    stage: str,
+    reply: tuple[int, dict[str, object]] | None,
+    status: str,
+    reason: str,
+    recovered: bool,
+) -> None:
+    """Report the settled guard before notifying listeners, even on repeated failure."""
+    monitor = entry.runtime_data
+    connection = _entity(hass, "connection_status")
+    count = _entity(hass, "consecutive_failed_polls")
+    panel.fail["PartitionStatusAll"] = 503, {}
+    await monitor.async_refresh()
+    started = monitor.incident.started_at
+    assert started is not None
+    assert (
+        require_state(hass, connection).attributes["last_failure_reason"]
+        == "cannot_connect"
+    )
+    panel.fail.clear()
+    if recovered:
+        await monitor.async_refresh()
+        assert "recovered_at" in require_state(hass, connection).attributes
+    panel.calls.clear()
+    panel.pause = stage
+    if reply is not None:
+        panel.fail[stage] = reply
+    async with asyncio.timeout(8):
+        poll = asyncio.create_task(monitor.async_refresh())
+        await panel.started.wait()
+        poll.cancel()
+        await asyncio.sleep(0)
+        panel.resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await poll
+
+    state = require_state(hass, connection)
+    assert state.state == status
+    assert state.attributes["last_failure_reason"] == reason
+    assert "recovered_at" not in state.attributes
+    assert (monitor.incident.started_at != started) is recovered
+    failures = 1 if recovered else 2
+    assert require_state(hass, count).state == str(failures)
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    health = report["poll_health"]
+    assert health["last_failure_reason"] == reason
+    assert "recovered_at" not in health
+    assert health["consecutive_failures"] == failures
+    assert panel.calls["Open"] == 1
+    assert panel.calls["Close"] == int(stage == "Close")
