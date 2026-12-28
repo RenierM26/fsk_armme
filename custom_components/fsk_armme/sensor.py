@@ -184,6 +184,18 @@ class HealthSensor(
         return self.native_value is not None
 
 
+class MonitoringStatusSensor(HealthSensor):
+    """Show the monitoring scope and most recent outage without per-poll churn."""
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str]:
+        """Expose only low-frequency, local details, even while disconnected."""
+        return {
+            "monitoring_mode": self.coordinator.monitoring_mode,
+            **self.coordinator.incident.attributes(),
+        }
+
+
 def _setup_health(
     coordinator: ArmmeDataUpdateCoordinator | MqttCoordinator,
     add: AddEntitiesCallback,
@@ -193,7 +205,7 @@ def _setup_health(
         HealthSensor(
             coordinator, "transport", lambda: transport, options=["https", "mqtt"]
         ),
-        HealthSensor(
+        MonitoringStatusSensor(
             coordinator,
             "connection_status",
             lambda: coordinator.connection_status,

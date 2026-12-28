@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Show monitoring mode, the latest failure reason and outage timing in
+  [Monitoring status](README.md#monitoring-health). Add setup, session wait
+  and HTTPS partition coverage details to support downloads. Device downloads
+  also count disabled, unavailable, unknown and reporting entities by platform.
+  No new panel requests or subscriptions.
 - Use the [SDK single-partition reader](https://github.com/RenierM26/pyfskelec/pull/42)
   on HTTPS panels without bulk status that advertise individual status
   ([#19](https://github.com/RenierM26/fsk_armme/issues/19)). Monitor the

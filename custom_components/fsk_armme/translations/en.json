@@ -210,6 +210,45 @@
           "session_retry": "Waiting for session recovery",
           "mqtt_reconnecting": "Waiting to reconnect",
           "mqtt_stopped": "MQTT monitoring stopped"
+        },
+        "state_attributes": {
+          "monitoring_mode": {
+            "name": "Monitoring mode",
+            "state": {
+              "bulk": "All-partition status",
+              "single": "Individual partition status",
+              "communicator_only": "Communicator only",
+              "partitions_only": "Communicator and assigned partitions",
+              "panel_and_zones": "Communicator, partitions and zones"
+            }
+          },
+          "last_failure_reason": {
+            "name": "Last monitoring failure",
+            "state": {
+              "auth": "Account authentication failed",
+              "invalid_code": "Invalid panel code format",
+              "device_missing": "Panel identity could not be verified",
+              "invalid_labels": "Panel labels could not be verified",
+              "bad_capability": "Panel capabilities could not be verified",
+              "invalid_partition": "Partition inaccessible or out of range",
+              "cannot_connect": "Request failed or response unreadable",
+              "open_not_sent": "Connection failed before opening a session",
+              "open_rejected": "Panel rejected the code",
+              "session": "Session closure unconfirmed",
+              "unavailable": "Partition status unavailable",
+              "poll_failed": "Poll failed",
+              "access_changed": "Account access or panel type changed",
+              "access_check_failed": "Account access check failed",
+              "mqtt_disconnected": "MQTT connection lost",
+              "mqtt_stopped": "MQTT stream stopped"
+            }
+          },
+          "failure_started_at": {
+            "name": "Failure started"
+          },
+          "recovered_at": {
+            "name": "Monitoring restored"
+          }
         }
       },
       "last_successful_poll": {

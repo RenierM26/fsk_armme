@@ -1,6 +1,7 @@
 """Keep uncertain panel sessions and rejected codes blocked across reloads."""
 
 from datetime import datetime
+from math import ceil
 from time import monotonic, time
 from typing import TYPE_CHECKING, TypedDict, TypeGuard
 from uuid import uuid4
@@ -88,6 +89,21 @@ def async_retry_after(hass: HomeAssistant, entry: ArmmeConfigEntry) -> float | N
     # Never infer expiry from review_at or from wall time advancing.
     seconds = timeout_seconds(entry.options[CONF_SESSION_TIMEOUT])
     return max(0.0, waits[entry.entry_id][1] + seconds - now)
+
+
+@callback
+def session_wait_seconds(hass: HomeAssistant, entry: ArmmeConfigEntry) -> int | None:
+    """Inspect an existing wait without starting one or scheduling a retry."""
+    if (
+        entry.state not in (ConfigEntryState.LOADED, ConfigEntryState.SETUP_RETRY)
+        or blocked_reason(entry) != "session_retry"
+    ):
+        return None
+    wait = hass.data.get(_WAITING, {}).get(entry.entry_id)
+    if wait is None or wait[0] != entry.data[CONF_SESSION_UNCONFIRMED]["id"]:
+        return None
+    seconds = timeout_seconds(entry.options[CONF_SESSION_TIMEOUT])
+    return max(0, ceil(wait[1] + seconds - monotonic()))
 
 
 @callback
