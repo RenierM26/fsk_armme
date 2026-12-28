@@ -11,7 +11,9 @@
 - Add an opt-in [MQTT event listener](README.md#mqtt-events-alongside-https)
   under Configure for compatible HTTPS panels. Choose communicator events
   without a panel code, or include panel alarm events using the saved code.
-  The second connection never supplies entities or controls.
+  The second connection never supplies entities or controls. After the
+  broker accepts the subscription it waits for late events without a
+  first-state timeout. Access checks continue even during silence.
 - **PR #21 previews only:** old options do not enable the new listener.
   To restore an MQTT-only override, verify the old session ended and use
   Reconfigure. HTTPS resumes in Monitor only.

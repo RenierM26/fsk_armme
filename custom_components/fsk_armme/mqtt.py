@@ -19,6 +19,7 @@ from pyfskelec.mqtt import (
     ArmMEMqttStartup,
     MqttCommunicatorStatus,
     armme_mqtt_serial,
+    watch_armme_events,
     watch_armme_panel,
 )
 
@@ -95,16 +96,6 @@ def needs_https_restore(entry: ArmmeConfigEntry | MqttEntry) -> bool:
     )
 
 
-def listener_target(device: DeviceSummary) -> DeviceSummary | None:
-    """Adapt an explicitly selected HTTPS device only at the SDK broker boundary."""
-    if device.is_rest is not True or not device.https_eligible:
-        return None
-    # pyfskelec 0.3.11 accepts only the broker route here. Never replace the
-    # discovered device on the entry, the HTTPS coordinator or its commands.
-    target = replace(device, is_rest=False)
-    return target if armme_mqtt_serial(target) else None
-
-
 @callback
 def listener_blocked(hass: HomeAssistant, entry_id: str) -> bool:
     """An uncertain second PIN session must not be replayed on HA reload."""
@@ -143,8 +134,7 @@ def mqtt_device(
     if len(matches) != 1 or not serial or matches[0].serial_no != serial:
         return None
     device = matches[0]
-    target = listener_target(device) if alongside else device
-    key = armme_mqtt_serial(target) if target else None
+    key = armme_mqtt_serial(device, alongside_https=alongside)
     # Leading zeroes do not distinguish broker addresses across transports.
     if not key or sum(d.serial_no.lstrip("0") == key for d in devices) != 1:
         return None
@@ -392,7 +382,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             async_clear_block(self.hass, self.entry)
 
     def _check_start(self) -> None:
-        """Classify the first reading and any worker exit already seen by Core."""
+        """Check the subscription or first state and any early worker exit."""
         if (
             self.entry.data is not self._bound
             or self.entry.options is not self._options
@@ -464,12 +454,20 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
 
     def _consume(self) -> _Exit:
         """Only a normal end requested by Core counts as intentional shutdown."""
-        target = listener_target(self.device) if self._https else self.device
-        if target is None:
-            return "failed"
-        with closing(
-            watch_armme_panel(
-                target,
+        if self._https:
+            stream = watch_armme_events(
+                self.device,
+                email=self._bound[CONF_USERNAME],
+                password=self._bound[CONF_PASSWORD],
+                panel_code=self._code,
+                stop_event=self._stop,
+                on_subscribed=self._subscribed,
+                on_diagnostic=self._observe if self._topics else None,
+                diagnostic_topics=self._topics or None,
+            )
+        else:
+            stream = watch_armme_panel(
+                self.device,
                 email=self._bound[CONF_USERNAME],
                 password=self._bound[CONF_PASSWORD],
                 panel_code=self._code,
@@ -478,7 +476,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                 on_diagnostic=self._observe if self._topics else None,
                 diagnostic_topics=self._topics or None,
             )
-        ) as stream:
+        with closing(stream):
             for update in stream:
                 if update.snapshot is None:
                     return "lost"
@@ -490,6 +488,20 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                     update.startup,
                 )
         return "stopped" if self._stop.is_set() else "failed"
+
+    def _subscribed(self, startup: ArmMEMqttStartup) -> None:
+        """Transfer only the broker acknowledgement, never a synthetic reading."""
+        self.hass.loop.call_soon_threadsafe(self._receive_subscribed, startup)
+
+    @callback
+    def _receive_subscribed(self, startup: ArmMEMqttStartup) -> None:
+        """Begin permission checks even if the first real event is hours away."""
+        if not self._accepting():
+            return
+        if self._trace:
+            self._trace.startup = startup_details(startup)
+            self._trace.record("subscribed")
+        self._ready.set()
 
     def _observe(self, report: ArmMEMqttDiagnostic) -> None:
         """Transfer only the SDK's immutable diagnostic, never a broker frame."""

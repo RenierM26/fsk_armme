@@ -73,9 +73,9 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant automatically installs
-[pyfskelec 0.3.11](https://pypi.org/project/pyfskelec/0.3.11/) for selective
-zone reads, panel status and a single live capability check per command.
+This PR pins the [pyfskelec event-listener preview](https://github.com/RenierM26/pyfskelec/commit/2bbe3187f34cedc46fb5774c5bd0e4cff75d264f)
+by commit and archive hash. The published 0.3.11 package lacks the new
+event API. Install this branch's dependencies before restarting Core.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
@@ -116,8 +116,9 @@ Devices & services → FSK ArmME → Configure → MQTT event listener**:
 - **Communicator events** subscribes to Status and Info and requests
   communicator information. No panel code or Panel subscription.
 - **Panel and communicator events** also opens a second session using the
-  saved panel code, requests partition status and resends the code about
-  every 170 seconds to renew the session. Choose this for alarm events.
+  saved panel code and requests partition status. Only after a panel reply
+  can it renew the session about every 170 seconds. An unanswered initial
+  PIN is never repeated. Choose this for alarm events.
 - Optionally select **Extra MQTT event reports** for the passive topics
   [described below](#mqtt-event-reports). They do not start a listener by
   themselves. Choose **Off** and save to disconnect and forget those topics.
@@ -149,8 +150,13 @@ use `initial: false` to ignore those. Only an observed clear sends
 `active: false` with an empty list. Duplicates, missing rows and disconnects
 are not clears. Unmapped MQTT zone data is not forwarded.
 
-If no usable state arrives within 15 seconds, the listener stops even
-if the broker accepted the subscription. Check `last_mqtt` in diagnostics.
+The `subscribed` event means the broker accepted all selected topics and
+the initial requests were queued. It does not confirm panel access or
+delivery. **There is no first-event timeout after subscription.** The
+listener can stay quiet until something happens. Access checks still run
+every two minutes. Connection setup and panel renewals still have deadlines.
+Check `last_mqtt` in diagnostics; `snapshot_count: 0` is normal while waiting.
+
 A failed listener does not reload or disable HTTPS. After an unexpected
 panel session stop, a separate Repair prevents automatic PIN retries.
 Set the listener to **Off**, save, confirm the previous session has ended,
@@ -224,8 +230,9 @@ indicate attempts, not success. The first `update` (or `ready` if updates
 are off) and an initial timeout include `startup`: connection and
 subscription acceptance, whether the Info request was **queued**, and counts
 of received, retained, pre-request, decoded, diagnostic and ignored messages.
-These are startup counts, not lifetime totals. `initial_timeout` means no
-usable state within 15 seconds. Compare `messages_received` with
+These are startup counts, not lifetime totals. For native MQTT monitoring,
+`initial_timeout` means no usable state within 15 seconds. For the additional
+HTTPS listener it applies only before subscription. Compare `messages_received` with
 `messages_diagnostic` and `messages_ignored` to distinguish silence from
 other traffic. Diagnostic messages never make the alarm available.
 
@@ -235,8 +242,10 @@ The local event also includes Home Assistant's `config_entry_id`. Reports
 exclude broker paths, raw messages, credentials, serials, SIM digits, network
 names and addresses. Home Assistant may retain events in history.
 
-**Upgrading from a PR #21 preview:** Old listener and report options never
-enable the new listener on HTTPS. Opt in again under **Configure**.
+**Upgrading from a PR #21 preview:** Retired transport overrides and old
+report options never enable the listener. A current **MQTT event listener**
+selection is preserved. If a previous timeout blocked a PIN session, save
+**Off** first and verify session closure before opting in again.
 HTTPS polling and controls continue as configured. If you previously chose
 **MQTT only** for an HTTPS panel, the entry stays stopped. Confirm that the
 old session ended, then use **Reconfigure** with your password and panel

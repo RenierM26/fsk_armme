@@ -82,7 +82,7 @@ from .const import (
     WIFI_MODES,
 )
 from .coordinator import ArmmeConfigEntry
-from .mqtt import listener_target, mqtt_device, needs_https_restore
+from .mqtt import mqtt_device, needs_https_restore
 from .mqtt_trace import DIAGNOSTIC_TOPICS
 from .session_recovery import require_credentials, timeout_seconds
 
@@ -930,7 +930,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         device = coordinator.device if coordinator else None
         can_listen = (
             device is not None
-            and listener_target(device) is not None
+            and armme_mqtt_serial(device, alongside_https=True) is not None
             and device.serial_no
             == entry.unique_id
             == entry.data.get(CONF_DEVICE_SERIAL)

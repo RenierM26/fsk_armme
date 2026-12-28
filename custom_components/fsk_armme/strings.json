@@ -121,7 +121,7 @@
           "wifi_diagnostics": "Check the router and server link every five minutes. Signal bars require a scan every fifteen minutes. Address modes can store the local IP address, gateway and subnet mask in Home Assistant history.",
           "extra_partitions": "Adds read-only zone sensors. Selecting the primary partition here has no effect.",
           "control_policy": "Monitor only blocks commands. Arm only blocks disarm and bypass. Full enables verified controls, but individual-status panels only support arming. Keep existing limits preserves earlier restrictions.",
-          "mqtt_listener": "Optional second connection to ArmME’s cloud broker using your account credentials. Panel events also send your saved panel code at startup and about every 170 seconds. Listen for fsk_armme_mqtt in Developer tools → Events. HTTPS still handles all entities and controls.",
+          "mqtt_listener": "Optional second connection to ArmME’s cloud broker using your account credentials. Panel events also send your saved panel code at startup and renew about every 170 seconds after a panel reply. Listen for fsk_armme_mqtt in Developer tools → Events. After subscribed, the listener waits without a first-event timeout. HTTPS still handles all entities and controls.",
           "mqtt_listener_topics": "Only while the listener is enabled. These passive subscriptions may be silent or refused. A refusal stops the listener, not HTTPS."
         }
       },

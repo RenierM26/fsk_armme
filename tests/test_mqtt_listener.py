@@ -1,12 +1,16 @@
 """An optional second ArmME connection must be events only, never state or control."""
 
 import asyncio
+from datetime import timedelta
 import json
 from typing import Any
+from unittest.mock import Mock
 
+from paho.mqtt import client as paho
 from pyfskelec import mqtt as sdk_mqtt
 import pytest
 
+from custom_components.fsk_armme import mqtt
 from custom_components.fsk_armme.const import CONF_MQTT_LISTENER, DOMAIN
 from custom_components.fsk_armme.diagnostics import async_get_config_entry_diagnostics
 from custom_components.fsk_armme.mqtt import listener_blocked
@@ -199,20 +203,96 @@ async def test_silent_broker(
     mode: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A broker which accepts subscriptions but sends no state cannot block HTTPS."""
+    """A subscribed listener waits beyond the old cutoff for the first real event."""
     entry = await _https(hass)
     monkeypatch.setattr(sdk_mqtt, "monotonic", lambda: 0.0)
-    await asyncio.wait_for(configure(hass, entry, mqtt_listener=mode), 4)
+    await asyncio.wait_for(
+        configure(hass, entry, mqtt_listener=mode, mqtt_listener_topics=["request"]), 4
+    )
     await eventually(lambda: bool(radio.clients and radio.clients[0].publish.called))
     assert entry.state == ConfigEntryState.LOADED
-    monkeypatch.setattr(sdk_mqtt, "monotonic", lambda: 20.0)
-    await eventually(lambda: events[-1]["event"] == "failed")
-    assert events[-1]["reason"] == "initial_timeout"
+    await eventually(lambda: events[-1]["event"] in ("subscribed", "failed"))
+    assert events[-1]["event"] == "subscribed"
     assert events[-1]["startup"]["suback_accepted"]
-    assert listener_blocked(hass, entry.entry_id) is (mode == "panel")
-    assert radio.clients[0].disconnect.called
+    assert events[-1]["snapshot_count"] == 0
+    initial = entry.runtime_data.data
+    monkeypatch.setattr(sdk_mqtt, "monotonic", lambda: 60.0)
+    radio.messages.put(("Request", b"{}"))
+    await eventually(lambda: events[-1]["event"] == "diagnostic")
+    assert events[-1]["snapshot_count"] == 0
+    radio.messages.put(("Panel", _PANIC) if mode == "panel" else ("Status", _STATUS))
+    await eventually(lambda: any(e["event"] == "update" for e in events))
+    if mode == "panel":
+        await eventually(lambda: events[-1]["event"] == "alarm")
+        assert events[-1]["active"] and events[-1]["initial"]
+    else:
+        assert events[-1]["wifi_connected"] is True
+    assert entry.runtime_data.data is initial
+    assert not listener_blocked(hass, entry.entry_id)
+    assert not radio.clients[0].disconnect.called
     assert entry.runtime_data.last_update_success
     assert reading(hass, "transport") == "https"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert radio.clients[0].disconnect.called
+
+
+@pytest.mark.parametrize("mode", ["panel", "communicator"])
+async def test_broker_without_suback(
+    hass: HomeAssistant,
+    radio: Broker,
+    events: list[dict[str, Any]],
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing SUBACK still times out without queuing Info or a panel code."""
+    entry = await _https(hass)
+    now = 0.0
+    monkeypatch.setattr(sdk_mqtt, "monotonic", lambda: now)
+
+    def silent(*args: Any, **kwargs: Any) -> Mock:
+        client = radio.client(*args, **kwargs)
+
+        def handshake(timeout: float) -> int:
+            nonlocal now
+            client.on_connect(client, None, None, Mock(is_failure=False), None)
+            now = 20.0
+            return paho.MQTT_ERR_SUCCESS
+
+        client.loop.side_effect = handshake
+        return client
+
+    monkeypatch.setattr(paho, "Client", silent)
+    await configure(hass, entry, mqtt_listener=mode)
+    await eventually(lambda: bool(events and events[-1]["event"] == "failed"))
+    assert not any(e["event"] == "subscribed" for e in events)
+    assert events[-1]["reason"] == "initial_timeout"
+    assert events[-1]["startup"]["connack_accepted"]
+    assert not events[-1]["startup"]["suback_accepted"]
+    assert listener_blocked(hass, entry.entry_id) is (mode == "panel")
+    assert radio.clients[0].disconnect.called and not radio.clients[0].publish.called
+    assert entry.runtime_data.last_update_success
+    assert reading(hass, "transport") == "https"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_revoked_before_first_event(
+    hass: HomeAssistant,
+    radio: Broker,
+    panel: Panel,
+    events: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The access timer must run even when the broker never sends a snapshot."""
+    monkeypatch.setattr(mqtt, "_ACCESS_INTERVAL", timedelta(seconds=0.15))
+    entry = await _https(hass)
+    await configure(hass, entry, mqtt_listener="panel")
+    await eventually(lambda: bool(events and events[-1]["event"] == "subscribed"))
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 1}]
+    await eventually(lambda: radio.clients[0].disconnect.called)
+    assert events[-1]["event"] == "failed" and events[-1]["snapshot_count"] == 0
+    assert listener_blocked(hass, entry.entry_id)
+    assert entry.runtime_data.last_update_success
+    assert len(radio.clients) == 1 and radio.clients[0].publish.call_count == 3
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
