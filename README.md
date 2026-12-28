@@ -289,7 +289,18 @@ sessions, scans or subscriptions.
 - **Integration transport** identifies HTTPS or MQTT between Home Assistant
   and ArmME. It is not the panel's active radio. **Monitoring status** shows
   a failed poll, a recovery wait, a rejected code, or a stopped or reconnecting
-  MQTT feed separately from the alarm state.
+  MQTT feed separately from the alarm state. Open **Monitoring status** and
+  expand **Attributes** for the monitoring mode. HTTPS shows the last successful
+  read route (all partitions or individual reads); MQTT shows whether it can
+  report just the communicator, assigned partitions, or partitions and zones.
+- **After an outage:** Check the failure start time and the most recent reason.
+  For example, a connection failure before sending Open is different from an
+  unconfirmed session closure. Failed polls do not move the start time. The
+  first successful HTTPS poll records when monitoring was restored. A cancelled
+  poll counts as a failed poll and reports a confirmed code refusal or an
+  unconfirmed session if present. Cancellation alone does not establish a
+  network fault. These details describe monitoring, not commands. They reset
+  on reload, including when MQTT reconnects through a fresh setup.
 - **HTTPS:** Check **Consecutive failed polls** and **Last communicator update**.
   A cached response does not advance the timestamp. A successful poll resets
   the failure count. Enable **Last successful poll** and **Last successful poll
@@ -312,17 +323,33 @@ sessions, scans or subscriptions.
   data, not a heartbeat. A quiet device can stay connected. The two-minute
   access check also refreshes panel firmware and configuration version when
   reported. Neither version changes nor partition-only updates advance the
-  communicator timestamp. No monitoring statistics survive a
-  reload; the session safeguards and scan limit are independent.
+  communicator timestamp. Reloads clear monitoring statistics but do not
+  reset session safeguards or the scan limit.
 
 For support, use **Settings → Devices & services → FSK ArmME → ⋮ → Download
 diagnostics** on the entry. The integration's report includes software
 versions, setup state, transport and session safeguards, even when setup is
-blocked. Loaded entries also report poll and cache health, Wi-Fi outcomes
+blocked. Where available, it includes the setup failure category and remaining
+session wait. Loaded entries also report poll and cache health, Wi-Fi outcomes
 and remaining scan cooldown, or MQTT subscription mode and the last successful
-access check. It excludes credentials, identifiers (including SIM suffixes),
+access check.
+
+- **Missing HTTPS readings:** Check `partition_monitoring` for the last verified
+  primary assignment, whether the primary is reporting, and how many extra
+  partitions are configured, eligible and reporting. An extra needs both a
+  successful read and a row in the final partition status. A failed poll never
+  counts cached rows as reporting. The access countdown is when a check becomes due
+  on a normal poll, not a scheduled poll or authorization to send a command.
+- **Missing entities:** Choose **Download diagnostics** on the **device** for
+  an additional `entity_summary` by platform. It distinguishes disabled
+  entities from those not loaded (no state or a restored placeholder), unknown
+  or unavailable readings, and entities reporting a value. The diagnostic count
+  is a subset of the total. Only registered entities are counted.
+
+ArmME's data excludes credentials, identifiers (including SIM suffixes),
 addresses, network names, free-form provider messages and alarm activity.
-Review the complete Home Assistant file before sharing it.
+Review the entire file and its filename before sharing: Home Assistant adds
+system details and may include device names or internal IDs outside ArmME's data.
 
 ## Controls and safety
 

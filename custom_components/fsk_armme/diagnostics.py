@@ -5,14 +5,32 @@ from importlib.metadata import version
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import __version__ as core_version
+from homeassistant.const import (
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    EntityCategory,
+    EntityStateAttribute,
+    __version__ as core_version,
+)
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.loader import async_get_integration
 
-from .const import CONF_MQTT_BLOCK, CONF_PANEL_CODE, CONF_SESSION_TIMEOUT, DOMAIN
+from .const import (
+    CONF_EXTRA_PARTITIONS,
+    CONF_MQTT_BLOCK,
+    CONF_PANEL_CODE,
+    CONF_SESSION_TIMEOUT,
+    DOMAIN,
+    PLATFORMS,
+)
 from .coordinator import ArmmeConfigEntry
+from .health import setup_reason
 from .mqtt import MqttEntry, is_mqtt
-from .session_recovery import blocked_reason, timeout_seconds
+from .session_recovery import blocked_reason, session_wait_seconds, timeout_seconds
+
+# Core can append Repairs to the file separately from the integration data.
+ISSUE_KEYS_TO_REDACT = {"entry"}
 
 
 def _time(value: datetime | None) -> str | None:
@@ -38,6 +56,7 @@ def _mqtt_details(entry: MqttEntry) -> dict[str, Any]:
     if entry.state is ConfigEntryState.LOADED:
         monitor = entry.runtime_data
         radio = monitor.data.communicator
+        details.update(monitor.incident.attributes())
         details.update(
             last_update_success=monitor.last_update_success,
             connection_status=monitor.connection_status,
@@ -70,11 +89,18 @@ async def async_get_config_entry_diagnostics(
             **packages,
         },
     }
+    if entry.state in (ConfigEntryState.SETUP_ERROR, ConfigEntryState.SETUP_RETRY):
+        reason = setup_reason(
+            entry.error_reason_translation_domain, entry.error_reason_translation_key
+        )
+        if reason is not None:
+            common["setup_failure_reason"] = reason.value
     if is_mqtt(entry):
         return {**common, "transport": "mqtt", **_mqtt_details(entry)}
     common.update(
         transport="https",
         session_guard=blocked_reason(entry),
+        session_wait_remaining_seconds=session_wait_seconds(hass, entry),
         session_timeout_seconds=timeout_seconds(
             entry.options.get(CONF_SESSION_TIMEOUT)
         ),
@@ -91,9 +117,8 @@ async def async_get_config_entry_diagnostics(
         "last_update_success": coordinator.last_update_success,
         "connection_status": coordinator.connection_status,
         "poll_health": {
-            "last_partition_read": "single"
-            if snapshot.single_partition is not None
-            else "bulk",
+            "last_partition_read": coordinator.monitoring_mode,
+            **coordinator.incident.attributes(),
             "last_success": _time(health.last_success),
             "last_duration_ms": health.last_duration_ms,
             "consecutive_failures": health.consecutive_failures,
@@ -101,6 +126,23 @@ async def async_get_config_entry_diagnostics(
             "communicator_cached": snapshot.communicator_cached,
             "communicator_available": snapshot.communicator is not None
             and coordinator.last_update_success,
+        },
+        "partition_monitoring": {
+            "primary_assigned": coordinator.device.has_partition_access(
+                coordinator.partition
+            ),
+            "primary_reporting": coordinator.last_update_success
+            and snapshot.partition_available,
+            "extras_configured": len(entry.options.get(CONF_EXTRA_PARTITIONS, ())),
+            "extras_eligible": len(coordinator.extra_partitions),
+            # A later bulk report may omit an extra whose zone read succeeded.
+            "extras_reporting": sum(
+                coordinator.partition_status(number) is not None
+                for number in coordinator.extra_zones
+            )
+            if coordinator.last_update_success
+            else 0,
+            "access_check_due_in_seconds": coordinator.access_recheck_seconds,
         },
         "wifi": {
             "mode": wifi.mode if wifi.enabled else "off",
@@ -154,3 +196,51 @@ async def async_get_config_entry_diagnostics(
             "zone_partition_status": capability.zone_partition_status,
         },
     }
+
+
+async def async_get_device_diagnostics(
+    hass: HomeAssistant, entry: ArmmeConfigEntry | MqttEntry, device: dr.AnyDeviceEntry
+) -> dict[str, Any]:
+    """Count the selected panel's entities, never return their IDs or readings."""
+    if device.config_entry_id != entry.entry_id:
+        return {}
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    if entry.state is ConfigEntryState.LOADED:
+        report["monitoring_mode"] = entry.runtime_data.monitoring_mode
+    summary: dict[str, dict[str, int]] = {}
+    for row in er.async_entries_for_device(
+        er.async_get(hass), device.id, include_disabled_entities=True
+    ):
+        if (
+            row.platform != DOMAIN
+            or row.config_entry_id != entry.entry_id
+            or row.domain not in PLATFORMS
+        ):
+            continue
+        counts = summary.setdefault(
+            row.domain,
+            {
+                "total": 0,
+                "diagnostic": 0,
+                "disabled": 0,
+                "not_loaded": 0,
+                "unavailable": 0,
+                "unknown": 0,
+                "reporting": 0,
+            },
+        )
+        counts["total"] += 1
+        if row.entity_category is EntityCategory.DIAGNOSTIC:
+            counts["diagnostic"] += 1
+        if row.disabled_by is not None:
+            counts["disabled"] += 1
+        elif (state := hass.states.get(row.entity_id)) is None or state.attributes.get(
+            EntityStateAttribute.RESTORED
+        ):
+            counts["not_loaded"] += 1
+        elif state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            counts[state.state] += 1
+        else:
+            counts["reporting"] += 1
+    report["entity_summary"] = summary
+    return report

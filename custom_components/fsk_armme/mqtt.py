@@ -47,6 +47,7 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import ArmmeConfigEntry
+from .health import FailureReason, MonitoringIncident
 from .session_recovery import async_clear_block, async_report_block
 
 _LOGGER = logging.getLogger(__name__)
@@ -104,6 +105,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         self._retry_setup = False
         self._received = False
         self.reconnecting = False
+        self.incident = MonitoringIncident()
         self.last_access_check: datetime | None = None
         self.last_communicator_change: datetime | None = None
         self._checking = False
@@ -121,6 +123,13 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         if self.reconnecting:
             return "mqtt_reconnecting"
         return "mqtt_stopped"
+
+    @property
+    def monitoring_mode(self) -> str:
+        """Explain why a subscription might omit partitions or zones."""
+        if self._code is None:
+            return "communicator_only"
+        return "partitions_only" if _restricted(self.device) else "panel_and_zones"
 
     @property
     def access_interval(self) -> int:
@@ -204,7 +213,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                 != Counter(self.device.partition_access)
                 or current.device_type_id != self.device.device_type_id
             ):
-                self._ended(False)
+                self._ended(False, reason=FailureReason.ACCESS_CHANGED)
                 return
 
             previous = self.device
@@ -216,9 +225,14 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             ):
                 # Account metadata can change without a new communicator frame.
                 self.async_update_listeners()
-        except ArmMEAuthError, ArmMERequestError, ConfigEntryError:
+        except (ArmMEAuthError, ArmMERequestError, ConfigEntryError) as err:
             if not self._stop.is_set():
-                self._ended(False)
+                if isinstance(err, ArmMEAuthError):
+                    self._ended(False, reason=FailureReason.AUTH)
+                elif isinstance(err, ConfigEntryError):
+                    self._ended(False, reason=FailureReason.DEVICE_MISSING)
+                else:
+                    self._ended(False, reason=FailureReason.ACCESS_CHECK_FAILED)
         finally:
             self._checking = False
 
@@ -269,7 +283,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             self.entry.data is not self._bound
             or snapshot.device_id != self.device.device_id
         ):
-            self._ended(False)
+            self._ended(False, reason=FailureReason.DEVICE_MISSING)
             return
         if self._code is None:
             snapshot = replace(snapshot, partitions={}, zones={})
@@ -295,11 +309,14 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         self._ready.set()
 
     @callback
-    def _ended(self, lost: bool) -> None:
+    def _ended(
+        self, lost: bool, *, reason: FailureReason = FailureReason.MQTT_STOPPED
+    ) -> None:
         stopping = self._stop.is_set() or self.hass.is_stopping
         self._stop.set()
         self._ready.set()
         if self._received and not stopping:
+            self.incident.fail(FailureReason.MQTT_DISCONNECTED if lost else reason)
             self.reconnecting = (
                 lost and self._code is None and self.entry.data is self._bound
             )

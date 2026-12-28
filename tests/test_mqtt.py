@@ -15,7 +15,10 @@ import pytest
 
 from custom_components.fsk_armme import mqtt
 from custom_components.fsk_armme.const import CONF_MQTT_BLOCK, DOMAIN
-from custom_components.fsk_armme.diagnostics import async_get_config_entry_diagnostics
+from custom_components.fsk_armme.diagnostics import (
+    async_get_config_entry_diagnostics,
+    async_get_device_diagnostics,
+)
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
@@ -25,7 +28,11 @@ from homeassistant.const import __version__ as core_version
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.helpers import (
+    device_registry as dr,
+    entity_registry as er,
+    issue_registry as ir,
+)
 from homeassistant.loader import async_get_integration
 
 from .conftest import DEVICE, USER, Panel, require_state
@@ -739,3 +746,100 @@ async def test_mqtt_reject_versions_with_changed_access(
     assert reading(hass, "panel_firmware") == "approved"
     assert entity(hass, "configuration_version") is None
     assert not panel.calls["Open"]
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ("network", "mqtt_disconnected"),
+        ("assignments", "access_changed"),
+        ("serial", "device_missing"),
+        ("outage", "access_check_failed"),
+    ],
+)
+async def test_mqtt_monitoring_incident(
+    hass: HomeAssistant, panel: Panel, broker: Broker, change: str, expected: str
+) -> None:
+    """A download distinguishes quiet, disconnected and revoked feeds without a PIN."""
+    broker.messages.put(("Status", _STATUS))
+    entry = await enroll(hass)
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, _SERIAL), entry.entry_id
+    )
+    assert device is not None
+    current = entry.runtime_data
+    last_change = current.last_communicator_change
+    panel.calls.clear()
+    (client,) = broker.clients
+    client.publish.reset_mock()
+    report = await async_get_device_diagnostics(hass, entry, device)
+    assert report["monitoring_mode"] == "communicator_only"
+    assert "last_failure_reason" not in report
+    assert not panel.calls
+    if change == "network":
+        broker.messages.put(None)
+        await eventually(lambda: not current.last_update_success)
+    else:
+        if change == "assignments":
+            panel.devices[0]["PartitionAccess"] = [{"Partition": 2}]
+        elif change == "serial":
+            panel.devices[0]["SerialNo"] = "changed-serial"
+        else:
+            panel.fail["list"] = 503, {"Message": "private-error"}
+        await current._check_access(datetime.now(UTC))
+    state = require_state(hass, entity(hass, "connection_status"))
+    assert state.attributes["last_failure_reason"] == expected
+    assert state.attributes["monitoring_mode"] == "communicator_only"
+    assert state.state == (
+        "mqtt_reconnecting" if change == "network" else "mqtt_stopped"
+    )
+    panel.calls.clear()
+    report = await async_get_device_diagnostics(hass, entry, device)
+    assert report["last_failure_reason"] == expected
+    assert report["failure_started_at"] == state.attributes["failure_started_at"]
+    assert report["entity_summary"]["sensor"]["unavailable"] > 0
+    assert current.last_communicator_change == last_change
+    for private in (
+        *USER.values(),
+        entry.entry_id,
+        device.id,
+        _SERIAL,
+        "changed-serial",
+        "private-error",
+        "test-carrier",
+        "Dev/ArmMe",
+        "test_panel",
+        "test-refresh",
+        "test-only",
+    ):
+        assert private not in json.dumps(report)
+    assert not panel.calls
+    assert len(broker.clients) == 1
+    client.publish.assert_not_called()
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+async def test_mqtt_monitoring_scope(
+    hass: HomeAssistant, panel: Panel, broker: Broker, restricted: bool
+) -> None:
+    """Explain the absence of zones without exposing subscriptions or individual rows."""
+    if restricted:
+        panel.devices[0]["PartitionAccess"] = [{"Partition": 2}]
+    broker.messages.put(("Panel", _PST))
+    entry = await enroll(hass, **_PANEL)
+    state = require_state(hass, entity(hass, "connection_status"))
+    assert state.attributes["monitoring_mode"] == (
+        "partitions_only" if restricted else "panel_and_zones"
+    )
+    panel.calls.clear()
+    (client,) = broker.clients
+    client.publish.reset_mock()
+    broker.messages.put(None)
+    await eventually(lambda: not entry.runtime_data.last_update_success)
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    assert report["last_failure_reason"] == "mqtt_disconnected"
+    assert report["session_blocked"]
+    assert report["connection_status"] == "mqtt_stopped"
+    assert _PANEL["panel_code"] not in json.dumps(report)
+    assert not panel.calls
+    client.publish.assert_not_called()

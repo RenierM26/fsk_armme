@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import logging
+import math
 from time import monotonic, perf_counter
 from typing import Any, Literal
 
@@ -66,6 +67,7 @@ from .const import (
     DOMAIN,
     MIN_UPDATE_INTERVAL,
 )
+from .health import FailureReason, MonitoringIncident, poll_reason
 from .session_recovery import async_retry_after, blocked_reason, defer_session
 from .transport import PanelTransport
 from .wifi import WifiPolling
@@ -117,6 +119,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         )
         self.entry = entry
         self.poll_health = PollHealth()
+        self.incident = MonitoringIncident()
         self.poll_signal = f"{DOMAIN}_poll_{entry.entry_id}"
         self._recovering = recovering
         if (partition := configured_partition(entry)) is None:
@@ -164,6 +167,18 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         return blocked_reason(self.entry) or (
             "monitoring" if self.last_update_success else "poll_failed"
         )
+
+    @property
+    def monitoring_mode(self) -> str:
+        """Identify the last successful partition read, not a promised capability."""
+        return "single" if self.data.single_partition is not None else "bulk"
+
+    @property
+    def access_recheck_seconds(self) -> int | None:
+        """When an assignment check falls due, not a promise of a new poll."""
+        if self._refresh_access_at is None:
+            return None
+        return max(0, math.ceil(self._refresh_access_at - monotonic()))
 
     @callback
     def _signal_expired(self) -> None:
@@ -364,6 +379,16 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         if self._refresh_access_at is None or deadline < self._refresh_access_at:
             self._refresh_access_at = deadline
 
+    @callback
+    def _record_poll_failure(self, reason: FailureReason) -> None:
+        """Record the incident before Core publishes the change in availability."""
+        self.incident.fail(reason)
+        self.poll_health.consecutive_failures += 1
+        # Core skips listeners on consecutive errors, even if a cancelled
+        # poll has just settled with a new session or code block.
+        if not self.last_update_success:
+            async_dispatcher_send(self.hass, self.poll_signal)
+
     async def _async_update_data(self) -> MonitoringSnapshot:
         """Let the SDK own open/read/close, including cancellation and optional COM."""
         started = perf_counter()
@@ -373,20 +398,22 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         except asyncio.CancelledError:
             # Core re-raises cancellation without notifying entities, even when
             # it sets last_update_success to False. Publish before that happens.
-            key = blocked_reason(self.entry) or "cannot_connect"
-            self.async_set_update_error(
-                HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
+            guard = blocked_reason(self.entry)
+            error = HomeAssistantError(
+                translation_domain=DOMAIN, translation_key=guard or "cannot_connect"
             )
+            # Cancellation alone is not evidence of a network failure.
+            self._record_poll_failure(
+                poll_reason(error) if guard else FailureReason.POLL_FAILED
+            )
+            self.async_set_update_error(error)
             raise
-        except HomeAssistantError, TimeoutError, OSError:
-            health.consecutive_failures += 1
-            # Core does not notify listeners on consecutive errors. The
-            # latest failure may also have set a new session or code block.
-            if not self.last_update_success:
-                async_dispatcher_send(self.hass, self.poll_signal)
+        except (HomeAssistantError, OSError) as err:
+            self._record_poll_failure(poll_reason(err))
             raise
         else:
             health.last_success = dt_util.utcnow()
+            self.incident.recover(health.last_success)
             health.last_duration_ms = round((perf_counter() - started) * 1000)
             health.consecutive_failures = 0
             if snapshot.communicator is not None and not snapshot.communicator_cached:
