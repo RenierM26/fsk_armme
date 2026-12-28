@@ -3,7 +3,7 @@
 from collections.abc import Callable, Iterator
 from functools import partial
 
-from pyfskelec import AlarmState
+from pyfskelec import AlarmState, supported_modes
 
 from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelEntity,
@@ -75,21 +75,20 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
     @property
     def supported_features(self) -> AlarmControlPanelEntityFeature:
         """Advertise current modes and access, including after rediscovery."""
-        cap = self.coordinator.capability
         features = AlarmControlPanelEntityFeature(0)
         if not self.coordinator.can_control(self._number):
             return features
+        modes = supported_modes(
+            self.coordinator.device, self.coordinator.capability, self._number
+        )
+        if "stay" in modes:
+            features |= AlarmControlPanelEntityFeature.ARM_HOME
         if self.coordinator.stay_only:
-            return AlarmControlPanelEntityFeature.ARM_HOME
-        if cap.partition_all_status or (
-            cap.partition_status and self.coordinator.arm_only
-        ):
-            if cap.away_arm:
-                features |= AlarmControlPanelEntityFeature.ARM_AWAY
-            if cap.stay_arm and cap.stay_arms >= 1:
-                features |= AlarmControlPanelEntityFeature.ARM_HOME
-            if cap.sleep_arm:
-                features |= AlarmControlPanelEntityFeature.ARM_NIGHT
+            return features
+        if "away" in modes:
+            features |= AlarmControlPanelEntityFeature.ARM_AWAY
+        if "sleep" in modes:
+            features |= AlarmControlPanelEntityFeature.ARM_NIGHT
         return features
 
     @property
@@ -103,45 +102,25 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
     @property
     def alarm_state(self) -> AlarmControlPanelState | None:
         """Map the reported partition mode to a Home Assistant alarm state."""
-        if (
-            not self.coordinator.automatic
-            and self._number not in self.coordinator.observed_grants
-        ):
-            return None
-        status = self.coordinator.partition_status(self._number)
-        if status is None:
-            return None
-        return _STATES[status.alarm_state_for(self.coordinator.capability)]
+        row = self.coordinator.alarm_observation(self._number)
+        return _STATES[row.alarm_state] if row is not None else None
 
     @property
     def extra_state_attributes(self) -> dict[str, object] | None:
-        """Describe the numbered Stay modes behind this partition's Home state."""
-        if (
-            not self.coordinator.automatic
-            and self._number not in self.coordinator.observed_grants
-        ):
+        """Serialize the SDK's numbered Stay flags on this alarm, not new entities."""
+        row = self.coordinator.alarm_observation(self._number)
+        if row is None:
             return None
-        status = self.coordinator.partition_status(self._number)
-        if status is None:
-            return None
-        active = sorted(status.active_stay_profiles)
-        inventory = self.coordinator.inventory
-        if not inventory or not inventory.profiles:
-            return {"active_stay_profiles": active} if active else None
-
-        # Keys are stable across label edits and JSON serialization. An absent
-        # flag must not be treated as confirmation that the profile is off.
-        profiles = {
-            str(profile.number): {
-                "name": profile.name,
-                "active": profile.active(status),
-            }
-            for profile in inventory.profiles
-        }
-        complete = all(row["active"] is not None for row in profiles.values())
+        active = row.active_stay_profiles
+        profiles = row.stay_profiles
+        if not profiles:
+            return {"active_stay_profiles": list(active)} if active else None
         return {
-            "stay_profiles": profiles,
-            "active_stay_profiles": active if active or complete else None,
+            "stay_profiles": {
+                str(profile.number): {"name": profile.name, "active": profile.active}
+                for profile in profiles
+            },
+            "active_stay_profiles": list(active) if active is not None else None,
         }
 
     async def async_alarm_arm_home(self, code: str | None = None) -> None:

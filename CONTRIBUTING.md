@@ -2,7 +2,11 @@
 
 Use this repository for the Home Assistant integration: setup, entities,
 state updates and recovery. The [pyfskelec SDK](https://github.com/RenierM26/pyfskelec)
-handles the cloud protocol and command verification.
+handles the cloud protocol, device metadata checks, scoped partition and
+zone readings, supported modes, Stay flags, scan dispatch and command
+verification. Keep Home Assistant entity IDs, layouts, control policies,
+admin checks, scheduling and persistent session recovery here. An SDK
+capability or eligible target never overrides application permissions.
 
 ## Local checks
 

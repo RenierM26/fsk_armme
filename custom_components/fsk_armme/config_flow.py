@@ -5,7 +5,13 @@ from dataclasses import dataclass
 from typing import Any
 
 import probatio
-from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary, valid_panel_code
+from pyfskelec import (
+    ArmMEAuthError,
+    ArmMERequestError,
+    DeviceSummary,
+    PanelIdentityError,
+    valid_panel_code,
+)
 from pyfskelec.async_client import AsyncArmMEClient
 from pyfskelec.models import DeviceConfigNames
 from pyfskelec.mqtt import armme_mqtt_serial
@@ -30,12 +36,10 @@ from homeassistant.helpers.selector import (
 )
 
 from .api import (
-    PanelIdentityError,
     async_bind_serial,
     async_get_panel_metadata,
     configured_partition,
     create_client,
-    eligible,
     matches_entry,
     partition_number,
     whole_number,
@@ -185,7 +189,7 @@ async def _async_targets(
 ) -> _Targets:
     """Read the current account scope and limits without sending a panel code."""
     device = await client.get_device_by_id(device_id)
-    if device is None or not eligible(device):
+    if device is None or not device.https_eligible:
         raise PanelIdentityError("Panel no longer available")
     # A properties outage must never mask a known denial or capacity change.
     if initial_partition is not None and not device.has_partition_access(
@@ -199,7 +203,7 @@ async def _async_targets(
         and initial_partition > capability.partitions
     ):
         raise PanelIdentityError("Partition no longer available")
-    if capability.device_type_id != device.device_type_id:
+    if not capability.matches_device(device):
         raise ArmMERequestError("Unexpected device type")
     device, names = await async_get_panel_metadata(
         client, device, verify_id=True, numeric_fallback=initial_partition is not None
@@ -259,7 +263,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._devices = {
             str(d.device_id): d
             for d in devices
-            if eligible(d)
+            if d.https_eligible
             or (
                 armme_mqtt_serial(d) is not None
                 and mqtt_device(devices, d.device_id, d.serial_no) is not None
@@ -330,7 +334,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._metadata_pending = False
         try:
             cap = await self._client.get_device_capability(device.device_id)
-            if cap.device_type_id != device.device_type_id:
+            if not cap.matches_device(device):
                 self._metadata_pending = True
             elif cap.partitions > 0:
                 self._limit = cap.partitions
@@ -610,7 +614,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             return error
         key = str(entry.data[CONF_DEVICE_ID])
         device = self._devices.get(key)
-        if device is None or not eligible(device):
+        if device is None or not device.https_eligible:
             return "device_missing"
         try:
             device, _ = await async_get_panel_metadata(self._client, device)

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Use the SDK for HTTPS identity checks, partition and zone status,
+  supported modes, Stay flags, bypass eligibility and Wi-Fi scan dispatch.
+  Home Assistant still applies its own permissions and scan limits.
+
 - Use each partition's alarm for Stay. Arm home selects Stay 1, and the
   admin-only numbered action still targets the alarm. Automatic discovery
   reports profile names and flags on the alarm instead of adding separate

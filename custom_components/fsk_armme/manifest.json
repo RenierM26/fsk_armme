@@ -10,6 +10,6 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/RenierM26/fsk_armme/issues",
   "loggers": ["pyfskelec"],
-  "requirements": ["pyfskelec[async,mqtt]@https://github.com/RenierM26/pyfskelec/archive/3b599fa969cc4cc02ea259c40a1da19d6172bacc.zip#sha256=6bda58718053b22b5cea65680556f772fcbb29c9a8f3a289049932472e033fbd"],
+  "requirements": ["pyfskelec[async,mqtt]@https://github.com/RenierM26/pyfskelec/archive/2c242cee1142493d46abb263219cdbdc4c1cc2e7.zip#sha256=8d83dd495f6f451887179af5717f06568d4fbe0c8c01825ef18a57ef04e901e4"],
   "version": "0.4.0"
 }
