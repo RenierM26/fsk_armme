@@ -31,6 +31,12 @@ async def test_entry(
         "TEST-42-signal_sim2",
         "TEST-42-com_version",
         "TEST-42-system_voltage",
+        "TEST-42-transport",
+        "TEST-42-connection_status",
+        "TEST-42-last_successful_poll",
+        "TEST-42-poll_duration",
+        "TEST-42-consecutive_failed_polls",
+        "TEST-42-last_communicator_update",
     }
     assert len({entity.device_id for entity in entities}) == 1
     assert all(entity.device_id is not None for entity in entities)

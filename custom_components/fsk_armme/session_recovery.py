@@ -21,6 +21,7 @@ from .const import (
 
 if TYPE_CHECKING:
     from .coordinator import ArmmeConfigEntry
+    from .mqtt import MqttEntry
 
 # Escalation is not evidence of session expiry. Only an explicitly configured
 # provider lifetime permits a fresh status check, never a retry of Open or Close.
@@ -91,7 +92,7 @@ def async_retry_after(hass: HomeAssistant, entry: ArmmeConfigEntry) -> float | N
 
 @callback
 def async_report_block(
-    hass: HomeAssistant, entry: ArmmeConfigEntry, reason: str
+    hass: HomeAssistant, entry: ArmmeConfigEntry | MqttEntry, reason: str
 ) -> None:
     """Surface persistent guards, not transient network or account errors."""
     if hass.config_entries.async_get_entry(entry.entry_id) is not entry:
@@ -116,12 +117,13 @@ def async_report_block(
         severity=ir.IssueSeverity.ERROR,
         translation_key=reason,
         translation_placeholders={"entry": entry.title},
-        learn_more_url="https://github.com/RenierM26/fsk_armme#session-recovery",
+        learn_more_url="https://github.com/RenierM26/fsk_armme#"
+        + ("armme-mqtt" if reason == "mqtt_stopped" else "session-recovery"),
     )
 
 
 @callback
-def async_clear_block(hass: HomeAssistant, entry: ArmmeConfigEntry) -> None:
+def async_clear_block(hass: HomeAssistant, entry: ArmmeConfigEntry | MqttEntry) -> None:
     """Clear on removal or after a fresh snapshot and confirmed Close."""
     hass.data.get(_WAITING, {}).pop(entry.entry_id, None)
     ir.async_delete_issue(hass, DOMAIN, f"access_{entry.entry_id}")

@@ -111,6 +111,8 @@ class Panel:
         """Serve only the API surface used by the integration."""
         path = request.path
         name = "Token" if path == "/Token" else path.split("/")[3]
+        if name == "Wifi":
+            name = path.split("/")[4]
         self.paths.append(path)
         self.calls[name] += 1
         if request.method == "POST" and name != "Token":
@@ -122,6 +124,11 @@ class Panel:
         if name in self.fail:
             status, body = self.fail[name]
             return web.json_response(body, status=status)
+        if name == "PartitionStatus":
+            number = int(path.split("/")[7])
+            if not 1 <= number <= len(self.partitions):
+                return web.json_response({"Succeeded": False}, status=404)
+            return web.json_response(self.partitions[number - 1])
         if name in ("AwayArm", "SleepArm", "StayArm", "Disarm"):
             number = payload["Partition"]
             part = dict(DISARMED, Partition=number)

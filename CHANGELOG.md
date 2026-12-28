@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+- Use the [SDK single-partition reader](https://github.com/RenierM26/pyfskelec/pull/42)
+  on HTTPS panels without bulk status that advertise individual status
+  ([#19](https://github.com/RenierM26/fsk_armme/issues/19)). Monitor the
+  configured primary and accessible extras by their actual numbers. This
+  adds no controls or extra sessions. The diagnostic download includes the
+  advertised status flags and the last successful read route.
+- Recheck primary access on the single-partition route after 15 minutes,
+  even without extra partitions. A denied primary stops the whole batch
+  before opening a session. Recheck after five minutes on the existing login.
+- Refresh MQTT panel firmware and configuration version on successful
+  account checks without counting them as communicator activity.
+
+- Add [monitoring health](README.md#monitoring-health) for both transports,
+  optional panel details, communicator AC failure and separate outcomes for
+  Wi-Fi status, IP and signal checks. Poll duration and last successful poll
+  sensors are disabled by default. No additional requests.
+- Expand diagnostic downloads with local timing, software versions, recovery
+  and cache information without credentials, device identifiers, addresses,
+  Wi-Fi network names or alarm activity.
+- Update to [pyfskelec 0.3.8](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.8)
+  for individual partition reads, panel diagnostics and the MQTT disconnect
+  fix that prevents an automatic PIN retry during reload.
+- Add [read-only cloud MQTT monitoring](README.md#armme-mqtt) for explicitly
+  non-REST devices. The default requires no panel code. Opt in to panel
+  monitoring for partition states and panel-wide zone activity. A failed
+  PIN session blocks unattended reconnect until reconfigured.
+- Show the transport and device ID before requesting a panel code. Handle
+  MQTT shutdown during reload and reconnect after a first communicator-only
+  reading. Reordering unchanged partition assignments does not interrupt monitoring.
+- Report cellular and Wi-Fi link data and firmware from MQTT. The optional
+  masked SIM suffix is off by default. Never infer an active SIM.
+- Add opt-in local IPv4, gateway and netmask sensors to HTTPS monitoring,
+  with or without signal scans. Addresses and SIM suffixes can be recorded
+  in Home Assistant history when enabled.
+- Add optional [Wi-Fi diagnostics](README.md#monitoring-options). **Status only**
+  distinguishes router and server connections, reports Wi-Fi as the indicated
+  path only with a confirmed server link, and shows Wi-Fi support, Wi-Fi
+  enabled and Sigfox enabled. **Status and signal bars** also scans for the
+  configured network. Missing readings do not imply cellular failover.
+- Keep the 15-minute scan limit across entry reloads and failed session
+  closures. Keep unexpired bars when status expires during a normal poll.
+  Expire old bars locally even between polls. A cancelled replacement scan
+  does not renew a previous reading.
+- No upgrade steps. Diagnostics default to **Off**. Existing entity IDs,
+  automations, permissions, commands and recovery are unchanged. Enabling
+  diagnostics adds requests inside normal primary polls, not extra sessions.
+
 ## [0.4.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.4.0) — 2026-12-26
 
 ### Upgrading from 0.3.1

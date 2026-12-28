@@ -5,14 +5,17 @@
 
 Arm and disarm individual partitions, check zone activity and manage zone
 bypass on FSK Electronics ArmME (MiFalcon) alarm panels. This unofficial
-integration connects to the ArmME cloud over HTTPS using
-[pyfskelec](https://github.com/RenierM26/pyfskelec). No MQTT broker is needed.
+integration connects to the ArmME cloud via
+[pyfskelec](https://github.com/RenierM26/pyfskelec). HTTPS supports polling
+and controls. Compatible devices can use [read-only ArmME MQTT](#armme-mqtt)
+instead. Neither mode requires a local broker.
 
 [![Open FSK ArmME in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=RenierM26&repository=fsk_armme&category=integration)
 
 **[Release 0.4.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.4.0)**
 requires **Home Assistant Core 2026.12.3 or later** and an enabled ArmME
-panel with HTTPS support. MQTT-only panels are not supported.
+panel with HTTPS support. MQTT monitoring and the new network diagnostics
+described below are not part of 0.4.0.
 
 **Upgrading to 0.4.0?** [Update the integration](#installation-and-upgrades)
 and keep your existing entry. [Automatic status recovery](#session-recovery)
@@ -61,14 +64,16 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs [pyfskelec 0.3.6](https://pypi.org/project/pyfskelec/0.3.6/)
-with async support automatically. If you used a PR preview, replace the
-entire component and restart Home Assistant. No manual SDK update is needed.
+Home Assistant installs [pyfskelec 0.3.8](https://pypi.org/project/pyfskelec/0.3.8/)
+automatically for single-partition reads, panel health, Wi-Fi results and
+MQTT disconnect reporting. ArmME 0.4.0 uses SDK 0.3.6.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
-and sign in with your ArmME account. Select the panel, enter its numeric
-panel code (including leading zeroes) and choose the partition whose zones
+and sign in with your ArmME account. Check the transport and device ID
+on both the panel list and the code prompt, especially if several devices
+share a name. For MQTT, follow [ArmME MQTT](#armme-mqtt). For HTTPS, enter
+the numeric panel code (including leading zeroes) and choose the partition whose zones
 you want to monitor. The first poll checks panel access. Configure each
 panel only once.
 
@@ -78,7 +83,55 @@ Do not remove and re-add the panel. Under **Configure**, changing the selected
 partition changes which zones the existing zone entities and bypass switches
 refer to. Review any automations using them before changing partitions.
 
+## ArmME MQTT
+
+When adding a device, the integration uses the transport advertised by ArmME.
+Only an enabled device explicitly marked `IsRest=false` with an unambiguous
+decimal communicator serial can use MQTT. Account discovery is still HTTPS.
+Existing HTTPS entries do not switch transport, and MQTT is not a fallback
+when polling or Wi-Fi fails. You do not need Home Assistant’s MQTT integration.
+
+The client connects directly to ArmME’s cloud broker over authenticated,
+certificate-verified secure WebSockets, using the account login. Choose
+one of these **read-only** modes on the MQTT setup screen:
+
+- **Leave the panel code blank** for communicator diagnostics. No panel
+  topic, PIN or panel session. This is the default.
+- **Provide a numeric panel code** to also monitor partition states and zone
+  activity. This starts a panel session and resends the code to renew it
+  about every 170 seconds while connected. Only reported, accessible
+  partition numbers are shown. Zone numbers are global; they appear only
+  with panel-wide access, not for restricted accounts. No arm, disarm,
+  bypass or settings commands are sent.
+
+The first report must arrive before setup completes. The stream updates cellular
+carrier, network mode, raw signal (units unknown), modem and communicator
+firmware, Wi-Fi router and server flags and the last reported link code. The
+raw code can be older than the carrier. **Active communication path** shows
+Wi-Fi only when the same radio message reports link 1 and both Wi-Fi flags
+are true. Partial radio updates clear it. No fallback or active SIM is inferred.
+
+**Show the last four SIM card digits** is off by default. Enable at setup
+or under **Configure** to see a masked suffix if a valid ICCID is reported.
+This may be stored in Home Assistant history. The complete identifier is
+never published. A suffix is neither a unique identifier nor a slot number.
+
+A disconnect makes live readings unavailable. Local monitoring status and
+the previous communicator change time remain visible. A connection lost after the
+first **communicator-only** reading can restart after 30 seconds with fresh
+discovery and an empty cache, even if the connection drops during setup.
+Broker failures before the first reading and refusals stop monitoring.
+Access is rechecked every two minutes. A failed check or a changed partition
+or role stops monitoring; a different order of the same assignments does not.
+If a panel code was used, automatic reconnect is blocked after an unexpected
+stop, including a loss detected while the entry is reloading. Check that
+the session ended, then use
+**Reconfigure** to enter credentials again. Leaving the code blank switches
+to communicator-only monitoring. This is separate from HTTPS session recovery.
+
 ## Monitoring options
+
+The following polling and control options apply to **HTTPS** panels.
 
 ArmME lists partitions during setup without opening a panel session.
 The list shows the panel's names and numbers when available. If the count
@@ -86,6 +139,24 @@ is unknown, enter a positive whole number. Setup checks your selection
 against the account, reported limit and current labels before the first
 session. If a selected name changed, review the new name and number and
 select the partition again. Missing labels fall back to numbers.
+
+**Panels that report one partition at a time:** If the panel advertises
+`PartitionStatus` but not `PartitionAllStatus` (as reported for a
+[DSC Neo via Falcon](https://github.com/RenierM26/fsk_armme/issues/19)),
+ArmME reads only the primary and any accessible additional partitions you
+select. Each uses its existing session for alarm status and zones. Selecting
+partition 7 does not create partitions 1–6. These panels are **monitoring
+only**, even if Read-only mode is off. There is no second attempt using a
+different route after a failed read. The diagnostic download shows the two
+capability flags and `poll_health.last_partition_read` (`single` or `bulk`)
+without the panel code or request path.
+
+On these panels, ArmME rechecks the primary assignment on the first poll at
+or after 15 minutes, even if you monitor just one partition. If the account
+loses access to the primary, monitoring pauses for the whole entry, including
+additional partitions. ArmME rechecks access on the first poll at or after
+five minutes and resumes automatically once access returns. Between checks
+it uses the last verified assignments.
 
 Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**:
 
@@ -118,6 +189,37 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   **Communicator refresh interval** controls the cache, not a second poll
   timer. The default is 300 seconds; 0 requests fresh data on every
   snapshot, including each additional partition. Maximum: 86400 seconds.
+- **Wi-Fi diagnostics** is **Off** by default. **Status only (no scan)**
+  checks Wi-Fi support, whether Wi-Fi is enabled, the router connection
+  and the server link on the first normal primary poll and then at most
+  every five minutes. It also shows whether Sigfox is enabled when the
+  panel reports it. **Status and signal bars (includes scan)** also asks
+  the panel to scan at most every 15 minutes. The interval starts when a scan
+  is sent, even if the scan or session close fails. Reloading the entry or
+  changing options does not reset it. Skipped scans do not count. These
+  intervals are separate from the communicator cache. A slower polling
+  interval delays readings.
+  **Status and IP details** adds the local IPv4 address, gateway and
+  subnet mask without a scan. **Status, IP details and signal bars** adds
+  both on their separate schedules. Address sensors can appear in history;
+  the integration omits their values from diagnostic downloads. No mode
+  opens extra sessions or runs Wi-Fi checks during commands or recovery.
+
+**Active communication path** shows **Wi-Fi** only when the panel confirms
+a server link over Wi-Fi. This does not prove other radios are idle. A router
+connection, SIM signal or enabled Sigfox setting alone does not identify the
+route. If the link cannot be confirmed, the sensor is unavailable rather than
+guessing which radio or SIM is in use.
+
+**Wi-Fi signal** shows the configured network's strength in bars (up to four),
+not a percentage or dBm. A signal reading lasts up to 15 minutes independently
+of the five-minute status refresh. Home Assistant clears expired bars locally,
+even if the next poll is an hour away. A failed router check clears them
+sooner. A cancelled scan cannot extend the previous reading. Readings are
+published only after the session closes successfully. Reloading
+clears the readings, so bars may be unavailable until the next allowed scan.
+Network names and scan results are not saved. Missing or expired readings
+are unavailable, not zero.
 
 Before changing the primary partition or adding a monitored partition,
 ArmME verifies panel identity, current capacity, partition access and
@@ -149,8 +251,9 @@ gate is inactive, but its bypass switch is on.
   `active_stay_profiles` attribute identifies active profiles. Exit delay
   appears as Arming. Conflicting or incomplete mode reports and failed arming
   show Unknown, not Disarmed. A missing partition is Unavailable.
-- **Zones** — an activity sensor and a bypass switch for each reported
-  zone of the selected partition. Missing rows are unavailable, not inactive.
+- **Zones** — an activity sensor for each reported zone of the selected
+  partition, plus a bypass switch when control is supported and permitted.
+  Missing rows are unavailable, not inactive.
   A zone ID that contradicts its position invalidates the poll rather than
   attributing its readings to another zone.
 - **Diagnostics** — partition AC failure plus battery failure, arming failure,
@@ -176,6 +279,50 @@ A successful communicator reading is reused for up to
 five minutes; a failed refresh makes those diagnostics unavailable without
 discarding fresh alarm and zone data. This is polling, not an event history.
 Short-lived changes between polls may not be observed.
+
+### Monitoring health
+
+Look under **Diagnostics** on the device page. These readings use existing
+polls, push updates and local counters. They do not start additional panel
+sessions, scans or subscriptions.
+
+- **Integration transport** identifies HTTPS or MQTT between Home Assistant
+  and ArmME. It is not the panel's active radio. **Monitoring status** shows
+  a failed poll, a recovery wait, a rejected code, or a stopped or reconnecting
+  MQTT feed separately from the alarm state.
+- **HTTPS:** Check **Consecutive failed polls** and **Last communicator update**.
+  A cached response does not advance the timestamp. A successful poll resets
+  the failure count. Enable **Last successful poll** and **Last successful poll
+  duration** if needed; they are disabled by default to limit recorder writes.
+  Duration measures the complete poll in milliseconds, including waiting for
+  other operations, additional partitions and Close. It is not a ping.
+- **Panel details:** When reported, see panel firmware, configuration version,
+  serial protocol, serial readiness and the raw serial state code. The code
+  is not a device serial number. Wireless peripherals are distinct from
+  Wi-Fi. The always-available setting is not an uptime guarantee. Communicator
+  AC failure is separate from each partition's mains fault. Missing flags
+  are unavailable, never assumed clear.
+- **Wi-Fi:** When enabled, see the last status check and, where selected,
+  address and signal checks. For example, the router may be connected but
+  the server link unconfirmed, or the configured network absent from a scan.
+  These are outcomes of the last completed checks, not live readings. Signal
+  bars still expire after 15 minutes. A deferred scan waits for the existing
+  cooldown; it does not represent a failed request.
+- **MQTT:** **Last communicator change** records changes in communicator
+  data, not a heartbeat. A quiet device can stay connected. The two-minute
+  access check also refreshes panel firmware and configuration version when
+  reported. Neither version changes nor partition-only updates advance the
+  communicator timestamp. No monitoring statistics survive a
+  reload; the session safeguards and scan limit are independent.
+
+For support, use **Settings → Devices & services → FSK ArmME → ⋮ → Download
+diagnostics** on the entry. The integration's report includes software
+versions, setup state, transport and session safeguards, even when setup is
+blocked. Loaded entries also report poll and cache health, Wi-Fi outcomes
+and remaining scan cooldown, or MQTT subscription mode and the last successful
+access check. It excludes credentials, identifiers (including SIM suffixes),
+addresses, network names, free-form provider messages and alarm activity.
+Review the complete Home Assistant file before sharing it.
 
 ## Controls and safety
 
