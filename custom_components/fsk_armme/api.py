@@ -1,10 +1,17 @@
 """ArmME client construction and validation shared by setup and discovery."""
 
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from aiohttp import ClientSession
-from pyfskelec import ArmMERequestError, DeviceSummary
+from pyfskelec import (
+    ArmMERequestError,
+    DeviceCapability,
+    DeviceSummary,
+    PanelIdentityError,
+    PanelInventory,
+    panel_inventory,
+    resolve_panel_metadata,
+)
 from pyfskelec.async_client import AsyncArmMEClient
 from pyfskelec.models import DeviceConfigNames
 
@@ -21,6 +28,22 @@ from .const import (
 
 if TYPE_CHECKING:
     from .coordinator import ArmmeConfigEntry
+
+
+def automatic_inventory(
+    device: DeviceSummary, capability: DeviceCapability, names: DeviceConfigNames
+) -> PanelInventory | None:
+    """Require verified HTTPS, capacity and a status route before discovery."""
+    if (
+        device.is_rest is not True
+        or not capability.partitions
+        or not (capability.partition_status or capability.partition_all_status)
+    ):
+        return None
+    try:
+        return panel_inventory(device, capability, names)
+    except ArmMERequestError:
+        return None
 
 
 def whole_number(value: object) -> int | None:
@@ -52,10 +75,6 @@ def configured_partition(entry: ArmmeConfigEntry) -> int | None:
     )
 
 
-class PanelIdentityError(ArmMERequestError):
-    """The requested device and the provider's metadata disagree."""
-
-
 async def async_get_panel_metadata(
     client: AsyncArmMEClient,
     device: DeviceSummary,
@@ -65,20 +84,9 @@ async def async_get_panel_metadata(
 ) -> tuple[DeviceSummary, DeviceConfigNames]:
     """Verify identity separately so callers can bind it before checking labels."""
     properties = await client.get_device_properties(device.device_id)
-    if (
-        device.serial_no
-        and properties.serial_no
-        and properties.serial_no != device.serial_no
-    ):
-        raise PanelIdentityError("Inconsistent serial numbers")
-    if properties.device_id != device.device_id:
-        if verify_id and (not numeric_fallback or properties.serial_no):
-            raise PanelIdentityError("Unexpected device ID")
-        # As in v1, an unrelated properties response supplies no names.
-        return device, DeviceConfigNames.from_json_string(None)
-    if not device.serial_no and properties.serial_no:
-        device = replace(device, serial_no=properties.serial_no)
-    return device, properties.names_for(device.device_id, serial_no=device.serial_no)
+    return resolve_panel_metadata(
+        device, properties, verify_id=verify_id, numeric_fallback=numeric_fallback
+    )
 
 
 def create_client(
@@ -94,21 +102,11 @@ def create_client(
     )
 
 
-def eligible(device: DeviceSummary) -> bool:
-    """Only discover enabled panels addressable by this HTTPS integration."""
-    return (
-        device.enabled
-        and device.device_id > 0
-        and device.device_type_id > 0
-        and device.is_rest is not False
-    )
-
-
 def matches_entry(device: DeviceSummary, entry: ArmmeConfigEntry) -> bool:
     """Never send the saved code to a different panel after rediscovery."""
     serial = entry.data.get(CONF_DEVICE_SERIAL)
     return (
-        eligible(device)
+        device.https_eligible
         and device.device_id == int(entry.data[CONF_DEVICE_ID])
         and (
             not serial
@@ -138,7 +136,7 @@ async def async_get_bound_panel(
 ) -> tuple[DeviceSummary, DeviceConfigNames]:
     """Resolve the stored identity before using a saved PIN or accepting labels."""
     device = await client.get_device_by_id(int(entry.data[CONF_DEVICE_ID]))
-    if device is None or not eligible(device):
+    if device is None or not device.https_eligible:
         raise PanelIdentityError("Missing device")
     device, names = await async_get_panel_metadata(client, device, verify_id=verify_id)
     if not matches_entry(device, entry):

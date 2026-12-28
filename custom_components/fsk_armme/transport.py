@@ -1,10 +1,10 @@
 """Isolate the coordinator's HTTP session on Home Assistant's connection pool."""
 
 from collections.abc import Callable
-from types import SimpleNamespace
 from typing import TypedDict
 
 import aiohttp
+from pyfskelec.async_client import wifi_scan_trace
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
@@ -25,22 +25,7 @@ class PanelTransport:
         """Let Core own cleanup on both retries and normal unload."""
         options: _SessionOptions = {}
         if on_scan is not None:
-            # The SDK can skip a requested scan or fail after dispatch. Observe
-            # only the outgoing method/path; never read or log the payload.
-            async def sent(
-                _session: aiohttp.ClientSession,
-                _context: SimpleNamespace,
-                params: aiohttp.TraceRequestHeadersSentParams,
-            ) -> None:
-                if (
-                    params.method == "POST"
-                    and params.url.path == "/api/AlarmSystem/Wifi/Scan"
-                ):
-                    on_scan()
-
-            trace = aiohttp.TraceConfig()
-            trace.on_request_headers_sent.append(sent)
-            options["trace_configs"] = [trace]
+            options["trace_configs"] = [wifi_scan_trace(on_scan)]
 
         # Created during entry setup: Core detaches this session on failed
         # setup and after async_unload_entry drains the transaction. Calling

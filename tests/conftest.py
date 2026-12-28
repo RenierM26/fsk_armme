@@ -98,6 +98,8 @@ class Panel:
         self.devices = [dict(DEVICE)]
         self.capability = dict(CAPABILITY)
         self.partitions = [dict(DISARMED, Partition=1), dict(DISARMED, Partition=2)]
+        self.assignments: dict[int, object] = {}
+        self.arm_feedback: dict[str, int] = {}
         self.zones = [
             {"IsActive": True, "Bypassed": False, "ZoneId": 1},
             {"IsActive": False, "Bypassed": True, "ZoneId": 2},
@@ -124,6 +126,10 @@ class Panel:
         if name in self.fail:
             status, body = self.fail[name]
             return web.json_response(body, status=status)
+        if name == "ZonePartitionStatus":
+            assert request.method == "GET"
+            number = int(path.split("/")[7])
+            return web.json_response(self.assignments.get(number, []))
         if name == "PartitionStatus":
             number = int(path.split("/")[7])
             if not 1 <= number <= len(self.partitions):
@@ -140,6 +146,7 @@ class Panel:
                         "StayArm": "StayArmed1",
                     }[name]
                 ] = True
+            part.update(self.arm_feedback)
             self.partitions[number - 1] = part
             return web.json_response({"Succeeded": True})
         if name == "ZoneBypass":

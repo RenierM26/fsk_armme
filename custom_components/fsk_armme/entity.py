@@ -13,6 +13,12 @@ from .coordinator import ArmmeDataUpdateCoordinator
 from .mqtt import MqttCoordinator
 
 
+def panel_key(coordinator: ArmmeDataUpdateCoordinator | MqttCoordinator) -> str:
+    """Use the same registry namespace across platforms and upgrades."""
+    device = coordinator.device
+    return coordinator.entry.unique_id or device.serial_no or str(device.device_id)
+
+
 class ArmmeBaseEntity[CoordinatorT: ArmmeDataUpdateCoordinator | MqttCoordinator](
     CoordinatorEntity[CoordinatorT]
 ):
@@ -30,9 +36,7 @@ class ArmmeBaseEntity[CoordinatorT: ArmmeDataUpdateCoordinator | MqttCoordinator
         """Associate the entity with its panel and stable identifier."""
         super().__init__(coordinator)
         device = coordinator.device
-        serial = (
-            coordinator.entry.unique_id or device.serial_no or str(device.device_id)
-        )
+        serial = panel_key(coordinator)
         self._attr_unique_id = f"{serial}-{suffix}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, serial)},
