@@ -8,7 +8,7 @@ handles the cloud protocol and command verification.
 
 From the repository root, use Python 3.14 in a fresh virtual environment.
 The test requirements and integration manifest both pin
-[pyfskelec 0.3.9](https://pypi.org/project/pyfskelec/0.3.9/) with the
+[pyfskelec 0.3.10](https://pypi.org/project/pyfskelec/0.3.10/) with the
 async and MQTT extras. Tests run the integration and the installed SDK
 against the **loopback simulator** in
 [`tests/conftest.py`](tests/conftest.py). No cloud login, real panel or

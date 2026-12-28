@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Add automatic HTTPS discovery for [#19](https://github.com/RenierM26/fsk_armme/issues/19)
-  using [pyfskelec #48](https://github.com/RenierM26/pyfskelec/pull/48).
+  using [pyfskelec 0.3.10](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.10).
   Discover assigned partitions, zone membership and named Stay profiles in
   one guarded session per poll. Combine newly discovered activity only with
   explicit shared identity. Keep existing scoped IDs, names and visibility.

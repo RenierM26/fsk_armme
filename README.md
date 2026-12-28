@@ -64,10 +64,9 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-This development branch pins the exact, hash-checked source archive of
-[pyfskelec #48](https://github.com/RenierM26/pyfskelec/pull/48) for testing.
-PyPI 0.3.9 does not yet include automatic inventory or individual arming
-beyond Stay 1. Use the matching SDK in `requirements-test.txt` for local tests.
+Home Assistant installs [pyfskelec 0.3.10](https://pypi.org/project/pyfskelec/0.3.10/)
+automatically. This version adds HTTPS panel discovery, single-session
+monitoring and verified arming for individual-status panels.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
