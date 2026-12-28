@@ -3,13 +3,15 @@
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
+import math
 from time import monotonic
 
-from pyfskelec import WifiDiagnostics, WifiMode
+from pyfskelec import WifiDiagnostics, WifiMode, WifiOutcome, WifiReport
 from pyfskelec.async_client import MonitoringSnapshot
 
 from homeassistant.core import HassJob, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
+from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN, WIFI_MODES
@@ -41,6 +43,8 @@ class WifiPolling:
         self._on_expiry = on_expiry
         self._entry_id = entry_id
         self._deadlines = hass.data.setdefault(_SCAN_DEADLINES, {})
+        self.checked_at: datetime | None = None
+        self.report = WifiReport()
         self._status_due: float = 0
         self._last: WifiDiagnostics | None = None
         self.signal_bars: int | None = None
@@ -97,6 +101,20 @@ class WifiPolling:
         """Unknown stored options must not enable any network reads."""
         return self.mode in WIFI_MODES and self.mode != "off"
 
+    @property
+    def scan_wait_seconds(self) -> int | None:
+        """Report remaining throttle time, not a promised next scan time."""
+        if not self.scans_enabled:
+            return None
+        return max(0, math.ceil(self._scan_due - monotonic()))
+
+    @property
+    def signal_result(self) -> str:
+        """Explain a skipped scan without inventing a new measurement."""
+        if self.report.signal == WifiOutcome.NOT_REQUESTED and self.scan_wait_seconds:
+            return "deferred"
+        return self.report.signal.value
+
     def due(self) -> WifiMode:
         """Request addresses and scans independently on their own schedules."""
         now = monotonic()
@@ -116,6 +134,11 @@ class WifiPolling:
             current = self._last if now < self._status_due else None
         else:
             self._status_due = now + _STATUS_SECONDS
+            self.checked_at = dt_util.utcnow()
+            previous_signal = self.report.signal
+            self.report = snapshot.wifi_report
+            if requested not in ("signal", "full"):
+                self.report = replace(self.report, signal=previous_signal)
             if not current or not current.router_connected:
                 self.async_clear_signal()
             elif requested in ("signal", "full"):
@@ -128,4 +151,4 @@ class WifiPolling:
         if current is not None and current.signal_bars != self.signal_bars:
             current = replace(current, signal_bars=self.signal_bars)
         self._last = current
-        return replace(snapshot, wifi=current)
+        return replace(snapshot, wifi=current, wifi_report=self.report)

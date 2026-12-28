@@ -65,8 +65,8 @@ Choose **one** installation method:
   Don't mix files from different versions.
 
 Home Assistant installs the SDK automatically. This development branch
-pins a [pyfskelec preview](https://github.com/RenierM26/pyfskelec/pull/40)
-for reliable MQTT disconnect reporting. Release 0.4.0 uses SDK 0.3.6.
+pins a [pyfskelec preview](https://github.com/RenierM26/pyfskelec/pull/41)
+for panel health, Wi-Fi results and reliable MQTT disconnect reporting. Release 0.4.0 uses SDK 0.3.6.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
@@ -116,7 +116,8 @@ or under **Configure** to see a masked suffix if a valid ICCID is reported.
 This may be stored in Home Assistant history. The complete identifier is
 never published. A suffix is neither a unique identifier nor a slot number.
 
-A disconnect makes the entities unavailable. A connection lost after the
+A disconnect makes live readings unavailable. Local monitoring status and
+the previous communicator change time remain visible. A connection lost after the
 first **communicator-only** reading can restart after 30 seconds with fresh
 discovery and an empty cache, even if the connection drops during setup.
 Broker failures before the first reading and refusals stop monitoring.
@@ -259,6 +260,48 @@ A successful communicator reading is reused for up to
 five minutes; a failed refresh makes those diagnostics unavailable without
 discarding fresh alarm and zone data. This is polling, not an event history.
 Short-lived changes between polls may not be observed.
+
+### Monitoring health
+
+Look under **Diagnostics** on the device page. These readings use existing
+polls, push updates and local counters. They do not start additional panel
+sessions, scans or subscriptions.
+
+- **Integration transport** identifies HTTPS or MQTT between Home Assistant
+  and ArmME. It is not the panel's active radio. **Monitoring status** shows
+  a failed poll, a recovery wait, a rejected code, or a stopped or reconnecting
+  MQTT feed separately from the alarm state.
+- **HTTPS:** Check **Consecutive failed polls** and **Last communicator update**.
+  A cached response does not advance the timestamp. A successful poll resets
+  the failure count. Enable **Last successful poll** and **Last successful poll
+  duration** if needed; they are disabled by default to limit recorder writes.
+  Duration measures the complete poll in milliseconds, including waiting for
+  other operations, additional partitions and Close. It is not a ping.
+- **Panel details:** When reported, see panel firmware, configuration version,
+  serial protocol, serial readiness and the raw serial state code. The code
+  is not a device serial number. Wireless peripherals are distinct from
+  Wi-Fi. The always-available setting is not an uptime guarantee. Communicator
+  AC failure is separate from each partition's mains fault. Missing flags
+  are unavailable, never assumed clear.
+- **Wi-Fi:** When enabled, see the last status check and, where selected,
+  address and signal checks. For example, the router may be connected but
+  the server link unconfirmed, or the configured network absent from a scan.
+  These are outcomes of the last completed checks, not live readings. Signal
+  bars still expire after 15 minutes. A deferred scan waits for the existing
+  cooldown; it does not represent a failed request.
+- **MQTT:** **Last communicator change** records changes in communicator
+  data, not a heartbeat. A quiet device can stay connected. A partition-only
+  update does not advance this timestamp. No monitoring statistics survive a
+  reload; the session safeguards and scan limit are independent.
+
+For support, use **Settings → Devices & services → FSK ArmME → ⋮ → Download
+diagnostics** on the entry. The integration's report includes software
+versions, setup state, transport and session safeguards, even when setup is
+blocked. Loaded entries also report poll and cache health, Wi-Fi outcomes
+and remaining scan cooldown, or MQTT subscription mode and the last successful
+access check. It excludes credentials, identifiers (including SIM suffixes),
+addresses, network names, free-form provider messages and alarm activity.
+Review the complete Home Assistant file before sharing it.
 
 ## Controls and safety
 

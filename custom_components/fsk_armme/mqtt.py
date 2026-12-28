@@ -12,7 +12,12 @@ from typing import Any, Literal, TypeIs
 
 from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary, valid_panel_code
 from pyfskelec.async_client import AsyncArmMEClient
-from pyfskelec.mqtt import ArmMEMqttSnapshot, armme_mqtt_serial, watch_armme_panel
+from pyfskelec.mqtt import (
+    ArmMEMqttSnapshot,
+    MqttCommunicatorStatus,
+    armme_mqtt_serial,
+    watch_armme_panel,
+)
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import (
@@ -29,6 +34,7 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import create_client
 from .const import (
@@ -97,12 +103,29 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         self._started = False
         self._retry_setup = False
         self._received = False
+        self.reconnecting = False
+        self.last_access_check: datetime | None = None
+        self.last_communicator_change: datetime | None = None
         self._checking = False
         self._code: str | None = self._bound.get(CONF_PANEL_CODE)
         self.include_suffix = entry.options.get(CONF_SIM_SUFFIX) is True
         self.platforms = [Platform.SENSOR, Platform.BINARY_SENSOR]
         if self._code is not None:
             self.platforms.append(Platform.ALARM_CONTROL_PANEL)
+
+    @property
+    def connection_status(self) -> str:
+        """Describe local stream health, never an inferred active radio."""
+        if self.last_update_success:
+            return "monitoring"
+        if self.reconnecting:
+            return "mqtt_reconnecting"
+        return "mqtt_stopped"
+
+    @property
+    def access_interval(self) -> int:
+        """Return how often account permissions are revalidated."""
+        return int(_ACCESS_INTERVAL.total_seconds())
 
     async def _resolve(self) -> DeviceSummary:
         device = mqtt_device(
@@ -130,6 +153,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                 self._bound[CONF_USERNAME], self._bound[CONF_PASSWORD]
             )
             self.device = await self._resolve()
+            self.last_access_check = dt_util.utcnow()
         except ArmMEAuthError:
             raise ConfigEntryAuthFailed from None
         except ArmMERequestError:
@@ -181,6 +205,8 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                 or current.device_type_id != self.device.device_type_id
             ):
                 self._ended(False)
+            else:
+                self.last_access_check = dt_util.utcnow()
         except ArmMEAuthError, ArmMERequestError, ConfigEntryError:
             if not self._stop.is_set():
                 self._ended(False)
@@ -249,6 +275,12 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                 },
                 zones={},
             )
+        # The SDK yields changes, not heartbeats. Do not timestamp changes
+        # to partitions or zones as communicator activity.
+        if snapshot.communicator != (
+            self.data.communicator if self._received else MqttCommunicatorStatus()
+        ):
+            self.last_communicator_change = dt_util.utcnow()
         self._received = True
         self.async_set_updated_data(snapshot)
         self._ready.set()
@@ -259,6 +291,9 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         self._stop.set()
         self._ready.set()
         if self._received and not stopping:
+            self.reconnecting = (
+                lost and self._code is None and self.entry.data is self._bound
+            )
             self.async_set_update_error(UpdateFailed("ArmME MQTT monitoring stopped"))
         if self.entry.data is not self._bound:
             return

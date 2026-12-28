@@ -3,6 +3,8 @@
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from importlib.metadata import version
+import json
 from queue import Empty, Queue
 from threading import get_ident
 from typing import Any
@@ -19,10 +21,12 @@ from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
     ConfigEntryState,
 )
+from homeassistant.const import __version__ as core_version
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.loader import async_get_integration
 
 from .conftest import DEVICE, USER, Panel, require_state
 from .test_config_flow import user_flow
@@ -172,11 +176,52 @@ async def test_mqtt_communicator(
     assert entry.runtime_data.data.communicator.sim_last_four is None
     assert not panel.calls["Open"] and not panel.posts
     details = await async_get_config_entry_diagnostics(hass, entry)
+    monitor = entry.runtime_data
+    assert monitor.last_access_check and monitor.last_communicator_change
     assert details == {
         "transport": "mqtt",
+        "entry_state": "loaded",
+        "versions": {
+            "core": core_version,
+            "integration": (await async_get_integration(hass, DOMAIN)).version,
+            "pyfskelec": await hass.async_add_executor_job(version, "pyfskelec"),
+            "paho_mqtt": await hass.async_add_executor_job(version, "paho-mqtt"),
+        },
         "read_only": True,
+        "panel_monitoring": False,
+        "session_blocked": False,
         "last_update_success": True,
+        "connection_status": "monitoring",
+        "access_check_seconds": 120,
+        "last_access_check": monitor.last_access_check.isoformat(timespec="seconds"),
+        "last_communicator_change": monitor.last_communicator_change.isoformat(
+            timespec="seconds"
+        ),
+        "reported": {
+            "communicator_firmware": True,
+            "modem_firmware": True,
+            "cellular_signal": True,
+            "wifi_router": True,
+            "wifi_server": True,
+            "confirmed_path": False,
+        },
     }
+    exported = json.dumps(details)
+    for private in (
+        *USER.values(),
+        _PANEL["panel_code"],
+        _SERIAL,
+        "98765",
+        entry.entry_id,
+        "Dev/ArmMe",
+        "89000000000000000042",
+        "0042",
+        "next",
+        "Test panel",
+        "test-only",
+        "test-refresh",
+    ):
+        assert private not in exported
     assert "89000000000000000042" not in caplog.text
     assert USER["password"] not in caplog.text
     await hass.config_entries.async_unload(entry.entry_id)
@@ -586,3 +631,47 @@ async def test_mqtt_same_name_panel_confirmation(
     retry = await flow.async_configure(form["flow_id"], {"panel_code": "bad"})
     assert retry["description_placeholders"] == selected["description_placeholders"]
     assert not broker.clients and not panel.calls["Open"]
+
+
+@pytest.mark.parametrize("with_pin", [True, False], ids=["pin", "communicator"])
+async def test_mqtt_health_after_loss(
+    hass: HomeAssistant, broker: Broker, with_pin: bool
+) -> None:
+    """Explain a stopped or reconnecting feed without disclosing any panel details."""
+    broker.messages.put(("Status", _STATUS))
+    if with_pin:
+        broker.messages.put(("Panel", b'{"PST":[{"IND":2,"STA":0}]}'))
+    entry = await enroll(hass, **(_PANEL if with_pin else {}))
+    assert reading(hass, "transport") == "mqtt"
+    assert reading(hass, "connection_status") == "monitoring"
+    last = reading(hass, "last_communicator_change")
+    assert datetime.fromisoformat(last).tzinfo
+    if with_pin:
+        changed_at = entry.runtime_data.last_communicator_change
+        broker.messages.put(("Panel", _PST))
+        await eventually(lambda: 7 in entry.runtime_data.data.partitions)
+        assert entry.runtime_data.last_communicator_change == changed_at
+        assert reading(hass, "last_communicator_change") == last
+    broker.messages.put(None)
+    await eventually(lambda: not entry.runtime_data.last_update_success)
+    status = "mqtt_stopped" if with_pin else "mqtt_reconnecting"
+    assert reading(hass, "connection_status") == status
+    assert reading(hass, "last_communicator_change") == last
+    assert reading(hass, "gsm_carrier") == "unavailable"
+    details = await async_get_config_entry_diagnostics(hass, entry)
+    assert details["connection_status"] == status
+    assert details["panel_monitoring"] is with_pin
+    assert details["session_blocked"] is with_pin
+    assert all(
+        value not in json.dumps(details)
+        for value in (
+            *USER.values(),
+            _SERIAL,
+            _PANEL["panel_code"],
+            "test-carrier",
+            "PST",
+            "ZST",
+            "Dev/ArmMe",
+        )
+    )
+    assert len(broker.clients) == 1

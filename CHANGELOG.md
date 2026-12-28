@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add [monitoring health](README.md#monitoring-health) for both transports,
+  optional panel details, communicator AC failure and separate outcomes for
+  Wi-Fi status, IP and signal checks. Poll duration and last successful poll
+  sensors are disabled by default. No additional requests.
+- Expand diagnostic downloads with local timing, software versions, recovery
+  and cache information without credentials, device identifiers, addresses,
+  Wi-Fi network names or alarm activity. Test with the [pyfskelec health
+  preview](https://github.com/RenierM26/pyfskelec/pull/41).
 - Test with the [pyfskelec MQTT fix](https://github.com/RenierM26/pyfskelec/pull/40)
   so a disconnect during reload cannot silently cause another PIN submission.
 - Add [read-only cloud MQTT monitoring](README.md#armme-mqtt) for explicitly

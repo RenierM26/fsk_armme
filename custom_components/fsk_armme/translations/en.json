@@ -191,6 +191,102 @@
       },
       "active_link": {
         "name": "Last reported link code"
+      },
+      "transport": {
+        "name": "Integration transport",
+        "state": {
+          "https": "HTTPS",
+          "mqtt": "MQTT"
+        }
+      },
+      "connection_status": {
+        "name": "Monitoring status",
+        "state": {
+          "monitoring": "Monitoring",
+          "poll_failed": "Poll failed",
+          "open_rejected": "Panel code rejected",
+          "session": "Session unconfirmed",
+          "session_manual": "Manual confirmation required",
+          "session_retry": "Waiting for session recovery",
+          "mqtt_reconnecting": "Waiting to reconnect",
+          "mqtt_stopped": "MQTT monitoring stopped"
+        }
+      },
+      "last_successful_poll": {
+        "name": "Last successful poll"
+      },
+      "poll_duration": {
+        "name": "Last successful poll duration"
+      },
+      "consecutive_failed_polls": {
+        "name": "Consecutive failed polls"
+      },
+      "last_communicator_update": {
+        "name": "Last communicator update"
+      },
+      "last_communicator_change": {
+        "name": "Last communicator change"
+      },
+      "panel_firmware": {
+        "name": "Panel firmware"
+      },
+      "configuration_version": {
+        "name": "Configuration version"
+      },
+      "serial_protocol": {
+        "name": "Panel serial protocol"
+      },
+      "serial_state": {
+        "name": "Panel serial state (raw)"
+      },
+      "wifi_status_result": {
+        "name": "Last Wi-Fi status check",
+        "state": {
+          "not_requested": "Not checked",
+          "ok": "Successful",
+          "unsupported": "Wi-Fi not supported",
+          "disabled": "Wi-Fi disabled",
+          "router_unconfirmed": "Router connection not confirmed",
+          "server_unconfirmed": "Server link not confirmed",
+          "timeout": "Timed out",
+          "request_failed": "Request failed",
+          "invalid_response": "Invalid response",
+          "network_not_found": "Configured network not found",
+          "partial": "Incomplete address details"
+        }
+      },
+      "wifi_network_result": {
+        "name": "Last Wi-Fi address check",
+        "state": {
+          "not_requested": "Not checked",
+          "ok": "Successful",
+          "unsupported": "Wi-Fi not supported",
+          "disabled": "Wi-Fi disabled",
+          "router_unconfirmed": "Router connection not confirmed",
+          "server_unconfirmed": "Server link not confirmed",
+          "timeout": "Timed out",
+          "request_failed": "Request failed",
+          "invalid_response": "Invalid response",
+          "network_not_found": "Configured network not found",
+          "partial": "Incomplete address details"
+        }
+      },
+      "wifi_signal_result": {
+        "name": "Last Wi-Fi signal check",
+        "state": {
+          "not_requested": "Not checked",
+          "ok": "Successful",
+          "unsupported": "Wi-Fi not supported",
+          "disabled": "Wi-Fi disabled",
+          "router_unconfirmed": "Router connection not confirmed",
+          "server_unconfirmed": "Server link not confirmed",
+          "timeout": "Timed out",
+          "request_failed": "Request failed",
+          "invalid_response": "Invalid response",
+          "network_not_found": "Configured network not found",
+          "partial": "Incomplete address details",
+          "deferred": "Waiting for scan interval"
+        }
       }
     },
     "switch": {
@@ -276,6 +372,18 @@
       },
       "mqtt_zone": {
         "name": "Zone {number}"
+      },
+      "serial_ready": {
+        "name": "Panel serial ready"
+      },
+      "wireless_enabled": {
+        "name": "Wireless peripherals enabled"
+      },
+      "always_available_enabled": {
+        "name": "Always available enabled"
+      },
+      "communicator_ac_failure": {
+        "name": "Communicator AC failure"
       }
     },
     "alarm_control_panel": {

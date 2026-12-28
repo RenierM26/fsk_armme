@@ -3,10 +3,10 @@
 import asyncio
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import replace
-from datetime import timedelta
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 import logging
-from time import monotonic
+from time import monotonic, perf_counter
 from typing import Any, Literal
 
 from pyfskelec import (
@@ -37,11 +37,13 @@ from homeassistant.exceptions import (
     HomeAssistantError,
     ServiceValidationError,
 )
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
     UpdateFailedUnreachable,
 )
+from homeassistant.util import dt as dt_util
 
 from .api import (
     PanelIdentityError,
@@ -76,6 +78,16 @@ type ArmmeConfigEntry = ConfigEntry[ArmmeDataUpdateCoordinator]
 type Mode = Literal["stay", "away", "sleep", "disarm"]
 
 
+@dataclass(slots=True)
+class PollHealth:
+    """Local poll measurements; never part of alarm snapshot equality."""
+
+    last_success: datetime | None = None
+    last_communicator: datetime | None = None
+    last_duration_ms: int | None = None
+    consecutive_failures: int = 0
+
+
 class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     """Share immutable snapshots; never retain a panel session ID."""
 
@@ -104,6 +116,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             always_update=True,
         )
         self.entry = entry
+        self.poll_health = PollHealth()
+        self.poll_signal = f"{DOMAIN}_poll_{entry.entry_id}"
         self._recovering = recovering
         if (partition := configured_partition(entry)) is None:
             raise ConfigEntryError(
@@ -142,6 +156,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             | None
         ) = None
 
+    @property
+    def connection_status(self) -> str:
+        """Report persisted safeguards separately from transient poll failures."""
+        return blocked_reason(self.entry) or (
+            "monitoring" if self.last_update_success else "poll_failed"
+        )
+
     @callback
     def _signal_expired(self) -> None:
         """Expire only the bars, without changing poll timing or availability."""
@@ -161,6 +182,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             self.wifi.signal_bars,
         )
         if current == self._last_published:
+            # Fresh poll statistics do not invalidate alarm or zone data.
+            async_dispatcher_send(self.hass, self.poll_signal)
             return
         self._last_published = current
         super().async_update_listeners()
@@ -306,8 +329,10 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
 
     async def _async_update_data(self) -> MonitoringSnapshot:
         """Let the SDK own open/read/close, including cancellation and optional COM."""
+        started = perf_counter()
+        health = self.poll_health
         try:
-            return await self._read_snapshot()
+            snapshot = await self._read_snapshot()
         except asyncio.CancelledError:
             # Core re-raises cancellation without notifying entities, even when
             # it sets last_update_success to False. Publish before that happens.
@@ -316,6 +341,20 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
             )
             raise
+        except HomeAssistantError, TimeoutError, OSError:
+            health.consecutive_failures += 1
+            # Core does not notify listeners on consecutive errors. The
+            # latest failure may also have set a new session or code block.
+            if not self.last_update_success:
+                async_dispatcher_send(self.hass, self.poll_signal)
+            raise
+        else:
+            health.last_success = dt_util.utcnow()
+            health.last_duration_ms = round((perf_counter() - started) * 1000)
+            health.consecutive_failures = 0
+            if snapshot.communicator is not None and not snapshot.communicator_cached:
+                health.last_communicator = health.last_success
+            return snapshot
 
     @callback
     def _record_open_rejection(self, pin: str) -> bool:
@@ -393,6 +432,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             pin = self.entry.data[CONF_PANEL_CODE]
             try:
                 extra: dict[int, tuple[ZoneStatus, ...]] = {}
+                refreshed_at: datetime | None = None
                 # Probe the primary once. Extras resume on the next normal poll.
                 for number in () if self._recovering else self.extra_partitions:
                     # Each SDK read owns a full session. Never overlap, reuse or
@@ -412,6 +452,11 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                         # token renewal) still needs a fresh discovery.
                         self._needs_rediscovery = True
                     else:
+                        if (
+                            observed.communicator is not None
+                            and not observed.communicator_cached
+                        ):
+                            refreshed_at = dt_util.utcnow()
                         if observed.partition_available:
                             extra[number] = observed.zones
                     if (
@@ -432,6 +477,10 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                             raise UpdateFailed("Monitored partitions changed")
                 # Read primary last so controls use the latest full panel report.
                 primary = await self._read_primary(pin)
+                # The SDK caches ComStatus per device. An extra read may have
+                # refreshed the value just reused by the primary in this batch.
+                if primary.communicator_cached and refreshed_at is not None:
+                    self.poll_health.last_communicator = refreshed_at
                 self.extra_zones = extra
                 self._schedule_access_recheck(primary)
                 self._check_entity_labels()

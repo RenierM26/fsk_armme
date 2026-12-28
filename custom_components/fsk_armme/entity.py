@@ -13,7 +13,7 @@ from .coordinator import ArmmeDataUpdateCoordinator
 from .mqtt import MqttCoordinator
 
 
-class _BaseEntity[CoordinatorT: ArmmeDataUpdateCoordinator | MqttCoordinator](
+class ArmmeBaseEntity[CoordinatorT: ArmmeDataUpdateCoordinator | MqttCoordinator](
     CoordinatorEntity[CoordinatorT]
 ):
     """Keep v1 unique IDs and the single device shared by all platforms."""
@@ -45,11 +45,11 @@ class _BaseEntity[CoordinatorT: ArmmeDataUpdateCoordinator | MqttCoordinator](
             self._attr_name = name
 
 
-class ArmmeEntity(_BaseEntity[ArmmeDataUpdateCoordinator]):
+class ArmmeEntity(ArmmeBaseEntity[ArmmeDataUpdateCoordinator]):
     """Polling entity backed by the HTTPS coordinator."""
 
 
-class MqttEntity(_BaseEntity[MqttCoordinator]):
+class MqttEntity(ArmmeBaseEntity[MqttCoordinator]):
     """Read-only MQTT entity. Never turn a manual refresh into a panel request."""
 
     async def async_update(self) -> None:

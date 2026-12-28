@@ -53,6 +53,13 @@ _ZONE_DETAILS = (
 type Discovery = Iterator[tuple[str, Callable[[], ArmmeEntity]]]
 type Channel = Literal["inputs", "outputs"]
 
+_HEALTH_FLAGS: dict[str, Callable[[MonitoringSnapshot], bool | None]] = {
+    "communicator_ac_failure": lambda data: data.health.communicator_ac_failure,
+    "serial_ready": lambda data: data.health.serial_ready,
+    "wireless_enabled": lambda data: data.health.wireless_enabled,
+    "always_available_enabled": lambda data: data.health.always_available_enabled,
+}
+
 _RADIO_FLAGS: dict[str, Callable[[MonitoringSnapshot], bool | None]] = {
     "wifi_supported": lambda data: data.wifi.available if data.wifi else None,
     "wifi_enabled": lambda data: data.wifi.enabled if data.wifi else None,
@@ -110,6 +117,9 @@ async def async_setup_entry(
                 )
 
     def discover() -> Discovery:
+        for key, read in _HEALTH_FLAGS.items():
+            if read(coordinator.data) is not None:
+                yield key, partial(ArmmeRadioSensor, coordinator, key)
         for number, row in enumerate(coordinator.data.partitions, 1):
             for field in (*_PARTITION_FAULTS, *_ALARM_CAUSES):
                 if getattr(row, field) is not None:
@@ -151,9 +161,16 @@ class ArmmeRadioSensor(ArmmeEntity, BinarySensorEntity):
         """Bind the optional flag to a stable device-level ID."""
         super().__init__(coordinator, key)
         self._attr_translation_key = key
-        self._read = _RADIO_FLAGS[key]
+        self._read = _HEALTH_FLAGS.get(key) or _RADIO_FLAGS[key]
         if key in ("wifi_router", "wifi_server"):
             self._attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+        elif key == "communicator_ac_failure":
+            self._attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    async def async_update(self) -> None:
+        """New health flags only consume readings already on hand."""
+        if self.translation_key not in _HEALTH_FLAGS:
+            await super().async_update()
 
     @property
     def is_on(self) -> bool | None:

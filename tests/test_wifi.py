@@ -501,3 +501,116 @@ async def test_signal_timer_during_replacement_close(
     assert reading(hass, "wifi_signal") == "unavailable"
     assert not radio.timers
     assert panel.calls == before
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "response", "expected"),
+    [
+        (
+            "ComSettingsStatus",
+            (200, [{"Setting": 4, "IsAvailable": 1, "Status": 0}]),
+            "disabled",
+        ),
+        (
+            "ComSettingsStatus",
+            (200, [{"Setting": 4, "IsAvailable": 0, "Status": 0}]),
+            "unsupported",
+        ),
+        ("ConnectionStatus", (200, {"Succeeded": False}), "router_unconfirmed"),
+        ("LinkStatus", (200, {"Succeeded": False}), "server_unconfirmed"),
+        ("LinkStatus", (200, {"Succeeded": 1}), "invalid_response"),
+        ("ComSettingsStatus", (503, {"Message": "private-text"}), "request_failed"),
+    ],
+)
+async def test_wifi_status_diagnosis(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    radio: RecoveryClock,
+    endpoint: str,
+    response: tuple[int, object],
+    expected: str,
+) -> None:
+    """A missing link gets an explanation but never a guessed failover or a scan."""
+    panel.fail[endpoint] = response
+    panel.calls.clear()
+    await configure(hass, entry, wifi_diagnostics="status")
+    assert reading(hass, "wifi_status_result") == expected
+    assert reading(hass, "active_path") == "unavailable"
+    assert reading(hass, "connection_status") == "monitoring"
+    assert require_state(hass, GARAGE).state == "disarmed"
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    assert report["wifi"]["status"] == expected and "private-text" not in repr(report)
+    assert report["wifi"]["network"] == report["wifi"]["signal"] == "not_requested"
+    assert not panel.calls["GetConnectionInfo"] and not panel.calls["Scan"]
+    assert panel.calls["Open"] == panel.calls["Close"] == 1
+
+
+async def test_wifi_independent_results(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, radio: RecoveryClock
+) -> None:
+    """Keep status, address and scan results independent and do not export data."""
+    panel.fail["ComSettingsStatus"] = (
+        200,
+        [{"Setting": "4", "IsAvailable": 1, "Status": 1}],
+    )
+    panel.fail["GetConnectionInfo"] = 200, {"LocalIP": "192.0.2.19"}
+    panel.fail["Scan"] = 200, [{"SSID": "not-ours", "Strength": 4}]
+    panel.calls.clear()
+    await configure(hass, entry, wifi_diagnostics="full")
+    assert reading(hass, "wifi_status_result") == "ok"
+    assert reading(hass, "wifi_network_result") == "partial"
+    assert reading(hass, "local_ip") == "192.0.2.19"
+    assert reading(hass, "wifi_signal_result") == "network_not_found"
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    assert report["wifi"]["last_check"]
+    assert report["wifi"]["scan_throttle_remaining_seconds"] == 900
+    assert not report["wifi"]["signal_available"]
+    for private in (
+        "192.0.2",
+        "test-network",
+        "not-ours",
+        "SSID",
+        "TEST-42",
+        entry.entry_id,
+    ):
+        assert private not in repr(report)
+    panel.fail["GetConnectionInfo"] = 503, {}
+    radio.now += 300
+    await entry.runtime_data.async_refresh()
+    assert reading(hass, "wifi_network_result") == "request_failed"
+    assert reading(hass, "wifi_signal_result") == "network_not_found"
+    assert panel.calls.copy()["Scan"] == 1
+    await configure(hass, entry, wifi_diagnostics="full", read_only=True)
+    assert reading(hass, "wifi_signal_result") == "deferred"
+    assert panel.calls.copy()["Scan"] == 1
+    radio.now += 600
+    panel.fail["Scan"] = 200, [{"SSID": "test-network", "Strength": 3}]
+    await entry.runtime_data.async_refresh()
+    assert panel.calls["Scan"] == 2
+    assert reading(hass, "wifi_signal_result") == "ok"
+    assert reading(hass, "wifi_signal") == "3"
+    assert panel.calls["Open"] == panel.calls["Close"] == 4
+
+
+async def test_failed_close_withholds_diagnostic_results(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, radio: RecoveryClock
+) -> None:
+    """Never present results of an unconfirmed session as a completed check."""
+    await configure(hass, entry, wifi_diagnostics="signal", session_timeout="30s")
+    before = entry.runtime_data.wifi.checked_at
+    assert before is not None
+    radio.now += 900
+    panel.fail["Scan"] = 503, {}
+    panel.fail["Close"] = 503, {}
+    await entry.runtime_data.async_refresh()
+    assert reading(hass, "connection_status") == "session_retry"
+    assert reading(hass, "wifi_signal") == "unavailable"
+    assert entry.runtime_data.wifi.checked_at == before
+    details = await async_get_config_entry_diagnostics(hass, entry)
+    assert details["session_guard"] == "session_retry"
+    assert details["session_timeout_seconds"] == 30
+    assert details["wifi"]["signal"] == "ok"
+    assert not details["wifi"]["signal_available"]
+    assert details["wifi"]["scan_throttle_remaining_seconds"] == 900
+    assert not details["last_update_success"]

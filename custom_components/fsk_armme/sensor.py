@@ -1,9 +1,12 @@
 """ArmME communicator diagnostics and per-poll SIM signal readings."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
+from functools import partial
 import math
 
+from pyfskelec import WifiOutcome
 from pyfskelec.async_client import MonitoringSnapshot
 from pyfskelec.mqtt import MqttCommunicatorStatus
 
@@ -13,12 +16,18 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfElectricPotential
+from homeassistant.const import (
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfElectricPotential,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
-from .entity import ArmmeEntity, MqttEntity
+from .entity import ArmmeBaseEntity, ArmmeEntity, MqttEntity, async_discover_rows
 from .mqtt import MqttCoordinator, MqttEntry, is_mqtt
 
 PARALLEL_UPDATES = 0
@@ -108,12 +117,208 @@ _NETWORK = (
 )
 
 
+class HealthSensor(
+    ArmmeBaseEntity[ArmmeDataUpdateCoordinator | MqttCoordinator], SensorEntity
+):
+    """Expose local monitoring state even while the panel is unavailable."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self,
+        coordinator: ArmmeDataUpdateCoordinator | MqttCoordinator,
+        key: str,
+        read: Callable[[], datetime | str | int | None],
+        *,
+        options: list[str] | None = None,
+        poll_metric: bool = False,
+        enabled: bool = True,
+    ) -> None:
+        """Use the same device and never request data from the panel."""
+        super().__init__(coordinator, key)
+        self._read = read
+        self._attr_translation_key = key
+        self._attr_entity_registry_enabled_default = enabled
+        self._poll_metric = poll_metric
+        if options is not None:
+            self._attr_device_class = SensorDeviceClass.ENUM
+            self._attr_options = options
+        elif key in (
+            "last_successful_poll",
+            "last_communicator_update",
+            "last_communicator_change",
+        ):
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+        elif key == "poll_duration":
+            self._attr_device_class = SensorDeviceClass.DURATION
+            self._attr_native_unit_of_measurement = UnitOfTime.MILLISECONDS
+
+    async def async_added_to_hass(self) -> None:
+        """Receive poll measurements even on unchanged snapshots or repeated errors."""
+        await super().async_added_to_hass()
+        if self._poll_metric and isinstance(
+            self.coordinator, ArmmeDataUpdateCoordinator
+        ):
+            self.async_on_remove(
+                async_dispatcher_connect(
+                    self.hass, self.coordinator.poll_signal, self.async_write_ha_state
+                )
+            )
+
+    async def async_update(self) -> None:
+        """A manual refresh of local diagnostics must not open a panel session."""
+
+    @property
+    def native_value(self) -> datetime | str | int | None:
+        """Read only local data and bounded, nonempty metadata strings."""
+        value = self._read()
+        if isinstance(value, datetime) or type(value) is int:
+            return value
+        if isinstance(value, str) and 0 < len(value.strip()) <= 255:
+            return value.strip()
+        return None
+
+    @property
+    def available(self) -> bool:
+        """Show local recovery state and previous success times during outages."""
+        return self.native_value is not None
+
+
+def _setup_health(
+    coordinator: ArmmeDataUpdateCoordinator | MqttCoordinator,
+    add: AddEntitiesCallback,
+) -> None:
+    transport = "mqtt" if isinstance(coordinator, MqttCoordinator) else "https"
+    sensors = [
+        HealthSensor(
+            coordinator, "transport", lambda: transport, options=["https", "mqtt"]
+        ),
+        HealthSensor(
+            coordinator,
+            "connection_status",
+            lambda: coordinator.connection_status,
+            poll_metric=True,
+            options=[
+                "monitoring",
+                "poll_failed",
+                "open_rejected",
+                "session",
+                "session_manual",
+                "session_retry",
+                "mqtt_reconnecting",
+                "mqtt_stopped",
+            ],
+        ),
+    ]
+    if isinstance(coordinator, MqttCoordinator):
+        sensors.append(
+            HealthSensor(
+                coordinator,
+                "last_communicator_change",
+                lambda: coordinator.last_communicator_change,
+            )
+        )
+    else:
+        health = coordinator.poll_health
+        sensors.extend(
+            (
+                HealthSensor(
+                    coordinator,
+                    "consecutive_failed_polls",
+                    lambda: health.consecutive_failures,
+                    poll_metric=True,
+                ),
+                HealthSensor(
+                    coordinator,
+                    "last_successful_poll",
+                    lambda: health.last_success,
+                    poll_metric=True,
+                    enabled=False,
+                ),
+                HealthSensor(
+                    coordinator,
+                    "poll_duration",
+                    lambda: health.last_duration_ms,
+                    poll_metric=True,
+                    enabled=False,
+                ),
+                HealthSensor(
+                    coordinator,
+                    "last_communicator_update",
+                    lambda: health.last_communicator,
+                    poll_metric=True,
+                ),
+            )
+        )
+        wifi = coordinator.wifi
+        if wifi.enabled:
+            outcomes = [outcome.value for outcome in WifiOutcome]
+            sensors.append(
+                HealthSensor(
+                    coordinator,
+                    "wifi_status_result",
+                    lambda: wifi.report.status.value,
+                    options=outcomes,
+                )
+            )
+            if wifi.mode in ("network", "full"):
+                sensors.append(
+                    HealthSensor(
+                        coordinator,
+                        "wifi_network_result",
+                        lambda: wifi.report.network.value,
+                        options=outcomes,
+                    )
+                )
+            if wifi.scans_enabled:
+                sensors.append(
+                    HealthSensor(
+                        coordinator,
+                        "wifi_signal_result",
+                        lambda: wifi.signal_result,
+                        options=[*outcomes, "deferred"],
+                    )
+                )
+    add(sensors)
+
+    def discover() -> Iterator[tuple[str, Callable[[], HealthSensor]]]:
+        metadata: dict[str, Callable[[], str | int | None]] = {
+            "panel_firmware": lambda: coordinator.device.version_panel,
+            "configuration_version": lambda: coordinator.device.version_config,
+        }
+        if isinstance(coordinator, ArmmeDataUpdateCoordinator):
+            metadata["serial_protocol"] = lambda: coordinator.capability.serial_protocol
+            if coordinator.data.health.serial_state is not None:
+                yield (
+                    "serial_state",
+                    partial(
+                        HealthSensor,
+                        coordinator,
+                        "serial_state",
+                        lambda: (
+                            coordinator.data.health.serial_state
+                            if coordinator.last_update_success
+                            else None
+                        ),
+                    ),
+                )
+            metadata["panel_firmware"] = lambda: (
+                coordinator.device.version_panel or coordinator.capability.version_panel
+            )
+        for key, read in metadata.items():
+            if isinstance(value := read(), str) and 0 < len(value.strip()) <= 255:
+                yield key, partial(HealthSensor, coordinator, key, read)
+
+    async_discover_rows(coordinator, add, discover)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ArmmeConfigEntry | MqttEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Retain all four v1 diagnostic IDs even if a value is temporarily absent."""
+    _setup_health(entry.runtime_data, async_add_entities)
     if is_mqtt(entry):
         _setup_mqtt(entry.runtime_data, async_add_entities)
         return
