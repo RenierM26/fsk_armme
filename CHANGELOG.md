@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Breaking change for existing manual entries upgrading from 0.4.0:**
+  Explicit partition exclusions apply even with automatic discovery off.
+  Previously available zone sensors and primary bypass switches can become
+  unavailable immediately. No IDs are deleted or renumbered. Review affected
+  automations, scripts, dashboards and helpers before upgrading.
+- Limit automatic recovery to the verified primary and skip unsupported zone
+  reads. Check returning zone feeds before publishing them, keep Wi-Fi status
+  between refreshes, and offer manual monitoring when the panel doesn't
+  advertise the capabilities needed for discovery.
+
 - Reuse one SDK view across listeners until readings, scope or metadata
   change. With [pyfskelec 0.3.11](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.11),
   verified HTTPS commands check capabilities once instead of twice. Each
@@ -31,8 +41,7 @@
   Discover assigned partitions, zone membership and named Stay profiles in
   one guarded session per poll. Combine newly discovered activity only with
   explicit shared identity. Keep existing scoped IDs, names and visibility.
-  Suppress confirmed exclusions without renumbering. Check automations using
-  excluded zones, which become unavailable. Add redacted discovery counts.
+  Add redacted discovery counts.
 - Offer Monitor only, Arm only and Full where supported rather than per-profile
   options. On individual-status panels only verified arming is supported.
   New automatic entries default to monitoring. Existing entries keep their

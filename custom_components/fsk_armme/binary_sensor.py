@@ -104,6 +104,14 @@ async def async_setup_entry(
         if not coordinator.visible_partition(target):
             return
         inventory = coordinator.inventory
+        if (
+            inventory
+            and coordinator.capability.zone_partition_status
+            and target not in coordinator.zone_assignments
+        ):
+            # Even a single partition's capacity can include excluded slots.
+            # Wait for its first membership check after recovery or a gap.
+            return
         slots = inventory.zones if inventory else range(1, len(rows) + 1)
         for number in slots:
             member = coordinator.zone_membership(number, partition)

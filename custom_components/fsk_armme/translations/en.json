@@ -21,6 +21,7 @@
           "device_id": "Alarm panel",
           "panel_code": "Panel code",
           "partition": "Primary partition",
+          "automatic_discovery": "Discover all assigned HTTPS partitions",
           "read_only": "Read-only mode",
           "control_policy": "Control policy"
         },
@@ -75,6 +76,7 @@
       "device_missing": "The configured panel is missing, disabled or no longer matches this account.",
       "invalid_code": "Enter the numeric panel code using digits 0–9.",
       "confirmation_required": "Check the previous session before continuing.",
+      "automatic_unavailable": "This panel doesn't report the HTTPS capabilities required for automatic discovery. Turn off Discover all assigned HTTPS partitions to monitor the selected partition manually.",
       "cannot_verify_partition": "ArmME couldn't verify this device, its partition count or your access. Check the panel and try again.",
       "partition_names_changed": "The selected partition name changed. Check the current name and number before confirming.",
       "invalid_partition": "Select an existing positive, whole partition number."
@@ -123,6 +125,7 @@
       "options_changed": "ArmME settings or selected partitions changed while this form was open. Nothing was saved. Reopen Configure and check the partition names, numbers and read-only mode before saving."
     },
     "error": {
+      "automatic_unavailable": "This panel doesn't report the HTTPS capabilities required for automatic discovery. Nothing was saved. Turn off Discover all assigned partitions to use manual monitoring.",
       "cannot_verify_partition": "ArmME couldn't verify the selected partitions or your access. Nothing was saved. Check the connection, panel and account permissions, or keep the current targets to change other settings.",
       "partition_names_changed": "A selected partition name changed. Nothing was saved. Check the updated names and numbers, then select the partitions again.",
       "interval_too_short": "For a new polling interval, enter a whole number of seconds from 15 to 86400.",

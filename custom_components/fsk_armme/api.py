@@ -3,7 +3,15 @@
 from typing import TYPE_CHECKING
 
 from aiohttp import ClientSession
-from pyfskelec import DeviceSummary, PanelIdentityError, resolve_panel_metadata
+from pyfskelec import (
+    ArmMERequestError,
+    DeviceCapability,
+    DeviceSummary,
+    PanelIdentityError,
+    PanelInventory,
+    panel_inventory,
+    resolve_panel_metadata,
+)
 from pyfskelec.async_client import AsyncArmMEClient
 from pyfskelec.models import DeviceConfigNames
 
@@ -20,6 +28,22 @@ from .const import (
 
 if TYPE_CHECKING:
     from .coordinator import ArmmeConfigEntry
+
+
+def automatic_inventory(
+    device: DeviceSummary, capability: DeviceCapability, names: DeviceConfigNames
+) -> PanelInventory | None:
+    """Require verified HTTPS, capacity and a status route before discovery."""
+    if (
+        device.is_rest is not True
+        or not capability.partitions
+        or not (capability.partition_status or capability.partition_all_status)
+    ):
+        return None
+    try:
+        return panel_inventory(device, capability, names)
+    except ArmMERequestError:
+        return None
 
 
 def whole_number(value: object) -> int | None:

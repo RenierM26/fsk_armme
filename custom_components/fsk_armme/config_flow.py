@@ -8,6 +8,7 @@ import probatio
 from pyfskelec import (
     ArmMEAuthError,
     ArmMERequestError,
+    DeviceCapability,
     DeviceSummary,
     PanelIdentityError,
     valid_panel_code,
@@ -38,6 +39,7 @@ from homeassistant.helpers.selector import (
 from .api import (
     async_bind_serial,
     async_get_panel_metadata,
+    automatic_inventory,
     configured_partition,
     create_client,
     matches_entry,
@@ -169,8 +171,18 @@ class _Targets:
     """A consistent set of names, capacity and access for one account lookup."""
 
     device: DeviceSummary
-    limit: int
+    capability: DeviceCapability
     names: DeviceConfigNames
+
+    @property
+    def limit(self) -> int:
+        """Return the current partition capacity, or zero if unknown."""
+        return self.capability.partitions
+
+    @property
+    def supports_automatic(self) -> bool:
+        """Use the same discovery requirements as the coordinator."""
+        return automatic_inventory(self.device, self.capability, self.names) is not None
 
     @property
     def choices(self) -> list[SelectOptionDict]:
@@ -208,7 +220,7 @@ async def _async_targets(
     device, names = await async_get_panel_metadata(
         client, device, verify_id=True, numeric_fallback=initial_partition is not None
     )
-    return _Targets(device, capability.partitions, names)
+    return _Targets(device, capability, names)
 
 
 def _labels(choices: list[SelectOptionDict]) -> dict[int, str]:
@@ -420,9 +432,15 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         except ArmMERequestError:
             # Keep Core's existing retry path for a setup that began with
             # unavailable metadata. Never degrade a previously verified choice.
-            if self._metadata_pending and device.has_partition_access(target):
+            if (
+                not self._automatic
+                and self._metadata_pending
+                and device.has_partition_access(target)
+            ):
                 return None
             return "cannot_verify_partition"
+        if self._automatic and not fresh.supports_automatic:
+            return "automatic_unavailable"
         if (
             fresh.names.invalid_fields
             or fresh.device.device_type_id != device.device_type_id
@@ -436,7 +454,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         if device.serial_no and device.serial_no != fresh.device.serial_no:
             # Never show another serial's labels or adopt its identity. Preserve
             # the original binding for Core's setup error if the choice is unchanged.
-            return "cannot_verify_partition" if changed else None
+            return "cannot_verify_partition" if changed or self._automatic else None
         self._devices[self._device_id] = fresh.device
         self._limit = fresh.limit
         self._choices = choices
@@ -464,6 +482,8 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         read_only = False
         policy = "monitor" if self._automatic else "legacy"
         if user_input is not None:
+            # Only an explicit opt-out on the retry form switches to manual.
+            self._automatic = user_input.get(CONF_AUTOMATIC, self._automatic)
             target = partition_number(user_input[CONF_PARTITION], self._limit)
             read_only = user_input.get(CONF_READ_ONLY, False)
             policy = user_input[CONF_POLICY]
@@ -475,6 +495,8 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 partition = target
                 errors[CONF_PANEL_CODE] = "invalid_code"
             elif error := await self._async_validate_initial(device, target):
+                if error == "automatic_unavailable":
+                    partition = target
                 errors["base"] = error
             else:
                 partition = target
@@ -522,6 +544,11 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                     probatio.Required(
                         CONF_PARTITION, default=str(partition)
                     ): _partition_field(self._choices),
+                    **(
+                        {probatio.Required(CONF_AUTOMATIC, default=True): bool}
+                        if errors.get("base") == "automatic_unavailable"
+                        else {}
+                    ),
                     **(
                         {}
                         if self._automatic
@@ -863,8 +890,12 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 errors[CONF_COM_INTERVAL] = "invalid_communicator_interval"
             elif timeout != 0 and not timeout_seconds(timeout):
                 errors[CONF_SESSION_TIMEOUT] = "invalid_session_timeout"
-            elif target != current or any(
-                n != target and n not in saved_extra for n in extra
+            elif (
+                # Enabling discovery expands the scope even if the primary
+                # stays put. Keep unrelated policy changes available offline.
+                (user_input[CONF_AUTOMATIC] and not automatic)
+                or target != current
+                or any(n != target and n not in saved_extra for n in extra)
             ):
                 data = entry.data
                 fresh = await self._async_fresh_targets(data)
@@ -894,10 +925,12 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     async_bind_serial(self.hass, entry, fresh.device)
                     if fresh.names.invalid_fields:
                         fresh = None
-                if (
-                    fresh is None
-                    or not fresh.limit
-                    or not all(fresh.permits(n) for n in selected_ids | {target})
+                if fresh is None:
+                    errors["base"] = "cannot_verify_partition"
+                elif user_input[CONF_AUTOMATIC] and not fresh.supports_automatic:
+                    errors["base"] = "automatic_unavailable"
+                elif not fresh.limit or not all(
+                    fresh.permits(n) for n in selected_ids | {target}
                 ):
                     errors["base"] = "cannot_verify_partition"
                 elif self._selection_changed(selected_ids, fresh.choices):

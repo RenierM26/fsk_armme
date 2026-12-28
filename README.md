@@ -17,6 +17,14 @@ requires **Home Assistant Core 2026.12.3 or later** and an enabled ArmME
 panel with HTTPS support. MQTT monitoring and the new network diagnostics
 described below are not part of 0.4.0.
 
+**Breaking change when upgrading from 0.4.0, including manual entries:**
+Even with automatic discovery off, zones the panel explicitly excludes from
+a partition stop reporting there as soon as the update reads the assignments.
+Existing zone sensors and primary bypass switches can become unavailable
+immediately. They are not deleted or renumbered. Before updating, check
+automations, scripts, dashboards and helpers that depend on these entities.
+Keep the same entry and primary partition.
+
 **Upgrading to 0.4.0?** [Update the integration](#installation-and-upgrades)
 and keep your existing entry. [Automatic status recovery](#session-recovery)
 is optional. Choose **Configure → Confirmed session timeout** only if you
@@ -78,6 +86,8 @@ login to each panel. For MQTT, follow [ArmME MQTT](#armme-mqtt). For HTTPS, ente
 the numeric panel code (including leading zeroes) and choose a primary
 partition. **Discover all assigned HTTPS partitions** is suggested at sign-in.
 [Automatic discovery](#monitoring-options) starts in **Monitor only**.
+If ArmME doesn't confirm HTTPS support, partition count and a status route,
+turn off discovery on the panel form to monitor a partition manually.
 The first poll checks panel access. Configure each panel only once.
 
 **Already using ArmME?** Keep the existing config entry. The update retains the
@@ -173,8 +183,10 @@ manual monitoring again. There is no change to MQTT.
   only the primary before normal polling resumes.
 
 **Zone membership:** Where supported, ArmME reads `ZonePartitionStatus` at
-discovery and permission checks, not on every poll. It never infers identity
-from matching values or names.
+discovery and permission checks, not on every poll. If a partition misses
+a check, automatic discovery withholds its returning zone feed and requests
+membership on the next poll. It never infers identity from matching values
+or names.
 
 - **No assignment support** (`zone_partition_status: false`): automatic
   discovery requests only the selected **primary** zone list by default.
@@ -270,13 +282,13 @@ clears the readings, so bars may be unavailable until the next allowed scan.
 Network names and scan results are not saved. Missing or expired readings
 are unavailable, not zero.
 
-Before changing the primary partition or adding a monitored partition,
-ArmME verifies panel identity, current capacity, partition access and
-names with the cloud service without opening a panel session. If a
-selected name changed, nothing is saved. Check the
-updated names and numbers and select the partitions again. If the lookup
-fails, keep the current targets to save other settings, including read-only
-mode, while offline.
+Before enabling automatic discovery, changing the primary partition or
+adding a monitored partition, ArmME verifies panel identity, capacity,
+partition access and names with the cloud service without opening a panel
+session. If a selected name changed, nothing is saved. Check the updated
+names and numbers and select the partitions again. If the lookup fails,
+keep the current targets and discovery mode to save other settings,
+including read-only mode, while offline.
 
 If someone saves different options or Home Assistant discovers a change
 to a selected partition while your form is open, reopen **Configure** and

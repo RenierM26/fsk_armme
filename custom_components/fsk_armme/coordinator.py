@@ -22,6 +22,7 @@ from pyfskelec import (
     PanelOpenNotSentError,
     PanelOpenRejectedError,
     PanelSessionError,
+    PartitionAccess,
     PartitionMode,
     PartitionStateRejectedError,
     PartitionStatus,
@@ -30,7 +31,6 @@ from pyfskelec import (
     ZoneStatus,
     bypass_blocked_reason as sdk_bypass_blocked_reason,
     control_blocked_reason,
-    panel_inventory,
     valid_panel_code,
 )
 from pyfskelec.async_client import AsyncArmMEClient, MonitoringSnapshot, PanelView
@@ -57,6 +57,7 @@ from homeassistant.util import dt as dt_util
 from .api import (
     async_bind_serial,
     async_get_bound_panel,
+    automatic_inventory,
     configured_partition,
     create_client,
     matches_entry,
@@ -330,18 +331,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Apply account and capability changes before publishing any cached rows."""
         inventory = None
         if self.automatic:
-            try:
-                inventory = panel_inventory(device, capability, self.names)
-            except ArmMERequestError:
-                raise PanelIdentityError(
-                    "Invalid automatic discovery metadata"
-                ) from None
-            if (
-                not capability.partitions
-                or device.is_rest is not True
-                or not (capability.partition_status or capability.partition_all_status)
-            ):
-                raise PanelIdentityError("Missing HTTPS status capabilities")
+            inventory = automatic_inventory(device, capability, self.names)
+            if inventory is None:
+                raise PanelIdentityError("Invalid automatic discovery metadata")
         if inventory and self.data and self.data.scoped is not None:
             # A newly granted row must be observed again. A sibling command
             # can revoke and restore a grant between two regular polls.
@@ -568,17 +560,25 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     async def _read_automatic(self, pin: str) -> MonitoringSnapshot:
         """Commit one scoped batch only after confirmed Close and an entry check."""
         pending = self._entry_data.get(CONF_PENDING_ASSIGNMENT)
-        requested: WifiMode = (
-            self.wifi.due() if not pending and self.wifi.mode != "off" else "off"
-        )
+        recovering = self._recovering
+        device = self.device
+        if recovering:
+            # _check_primary_access already verified this grant. Narrow only the
+            # SDK read scope: zone_partitions alone does not filter bulk alarms
+            # or prevent individual status requests for the other partitions.
+            device = replace(
+                device, partition_access=[PartitionAccess(self.partition, role=0)]
+            )
+        poll_wifi = self.wifi.enabled and not pending and not recovering
+        requested: WifiMode = self.wifi.due() if poll_wifi else "off"
         batch = await self.client.read_panel(
-            self.device,
+            device,
             pin,
             partition=self.partition,
             capability=self.capability,
             names=self.names,
-            include_zone_assignments=self._refresh_links,
-            zone_partitions=self._zone_partitions,
+            include_zone_assignments=self._refresh_links and not recovering,
+            zone_partitions=(self.partition,) if recovering else self._zone_partitions,
             wifi=requested,
         )
         if (
@@ -587,11 +587,24 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             or self.entry.options is not self._entry_options
         ):
             raise UpdateFailed("Entry changing")
-        primary = batch.primary
-        if pending:
+        if recovering:
+            if not batch.primary.partition_available:
+                raise UpdateFailed(
+                    translation_domain=DOMAIN, translation_key="unavailable"
+                )
+            # Recheck access and membership on the first normal poll.
+            self._refresh_access_at = monotonic()
+        if pending or recovering:
             self._confirm_setup()
-        if requested != "off":
+        primary = self._apply_automatic_zones(batch)
+        if poll_wifi:
             primary = self.wifi.apply(primary, requested)
+        self._schedule_access_recheck(primary)
+        self._check_entity_labels()
+        return primary
+
+    def _apply_automatic_zones(self, batch: PanelView) -> MonitoringSnapshot:
+        """Publish only feeds covered by the current membership check."""
         if self._refresh_links:
             self.zone_assignments = batch.assignments
             self._last_published = None
@@ -599,14 +612,35 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             # Membership is refreshed on the access-check schedule.
             batch = replace(batch, assignments=self.zone_assignments)
         self._refresh_links = False
+        primary = batch.primary
+        if self.capability.zone_partition_status:
+            # The SDK records an ID set (possibly empty) for each received
+            # feed. A missing key in assignments means it missed the check,
+            # unlike None, which is a completed but inconclusive check.
+            unchecked = batch.identified_zones.keys() - batch.assignments.keys()
+            if unchecked:
+                self._refresh_links = True
+                if self.partition in unchecked:
+                    primary = replace(primary, zones=())
+                batch = replace(
+                    batch,
+                    extra_zones={
+                        n: rows
+                        for n, rows in batch.extra_zones.items()
+                        if n not in unchecked
+                    },
+                    identified_zones={
+                        n: ids
+                        for n, ids in batch.identified_zones.items()
+                        if n not in unchecked
+                    },
+                )
         batch = batch.with_previous_zone_ids(self.identified_zones)
         if self.identified_zones != batch.identified_zones:
             self._last_published = None
         self.identified_zones = batch.identified_zones
         self.extra_zones = batch.extra_zones
         self._extra_statuses = {}
-        self._schedule_access_recheck(primary)
-        self._check_entity_labels()
         return primary
 
     async def _read_snapshot(self) -> MonitoringSnapshot:
@@ -640,7 +674,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             self._check_primary_access()
             pin = self.entry.data[CONF_PANEL_CODE]
             try:
-                if self.automatic and not self._recovering:
+                if self.automatic:
                     return await self._read_automatic(pin)
                 links = {} if self._refresh_links else self.zone_assignments.copy()
                 extra: dict[int, tuple[ZoneStatus, ...]] = {}
@@ -701,18 +735,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                             raise UpdateFailed("Monitored partitions changed")
                 # The primary report supersedes earlier rows on bulk panels.
                 primary = await self._read_primary(pin, links)
-                if self.automatic:
-                    # A recovery probe is primary-only. A regular batch must
-                    # rediscover links before any additional zone is exposed.
-                    self.identified_zones = {}
-                    self._refresh_access_at = monotonic()
                 # The SDK caches ComStatus per device. An extra read may have
                 # refreshed the value just reused by the primary in this batch.
                 if primary.communicator_cached and refreshed_at is not None:
                     self.poll_health.last_communicator = refreshed_at
                 # Publish membership with the corresponding rows. A cancellation
                 # or failed primary must not expose a partial mapping to listeners.
-                self._refresh_links = self.automatic
+                self._refresh_links = False
                 if links != self.zone_assignments:
                     self.zone_assignments = links
                     self._last_published = None
@@ -720,15 +749,14 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 self._extra_statuses = (
                     statuses if primary.single_partition is not None else {}
                 )
-                if not self.automatic:
-                    # A later grant check can remove controls without erasing
-                    # the last authorized state. Never copy ungranted bulk rows.
-                    panel = self._panel_for(primary)
-                    self._manual_alarms = {
-                        n: row
-                        for n in panel.partition_statuses
-                        if (row := panel.partition(n)) is not None
-                    }
+                # A later grant check can remove controls without erasing
+                # the last authorized state. Never copy ungranted bulk rows.
+                panel = self._panel_for(primary)
+                self._manual_alarms = {
+                    n: row
+                    for n in panel.partition_statuses
+                    if (row := panel.partition(n)) is not None
+                }
                 self._schedule_access_recheck(primary)
                 self._check_entity_labels()
             except asyncio.CancelledError as err:
