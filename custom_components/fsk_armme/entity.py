@@ -3,7 +3,7 @@
 from collections.abc import Callable, Iterable
 
 from homeassistant.core import callback
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -11,6 +11,58 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import ArmmeDataUpdateCoordinator
 from .mqtt import MqttCoordinator
+
+
+@callback
+def async_track_firmware(
+    coordinator: ArmmeDataUpdateCoordinator | MqttCoordinator,
+) -> None:
+    """Keep the shared device in sync without reloading or polling for firmware."""
+    entry = coordinator.entry
+    registry = dr.async_get(coordinator.hass)
+    serial = (
+        entry.unique_id
+        or coordinator.device.serial_no
+        or str(coordinator.device.device_id)
+    )
+    observed: str | None = None
+
+    @callback
+    def sync() -> None:
+        nonlocal observed
+        if not coordinator.last_update_success:
+            return
+        if isinstance(coordinator, MqttCoordinator):
+            live = coordinator.data.communicator.firmware_version
+            fallback = None
+        else:
+            radio = coordinator.data.communicator
+            live = radio.version_number if radio else None
+            fallback = coordinator.capability.version_com
+        # An intermittent ComStatus failure must not downgrade a live version
+        # to an older discovery value. VersionPanel can be a date, not firmware.
+        observed = _version(live) or observed
+        firmware = (
+            observed or _version(coordinator.device.version_com) or _version(fallback)
+        )
+        if coordinator.firmware_version == firmware:
+            return
+        coordinator.firmware_version = firmware
+        device = registry.async_get_device_by_identifier(
+            (DOMAIN, serial), entry.entry_id
+        )
+        if device and device.sw_version != firmware:
+            registry.async_update_device(device.id, sw_version=firmware)
+
+    sync()
+    entry.async_on_unload(coordinator.async_add_listener(sync))
+
+
+def _version(value: object) -> str | None:
+    """Avoid malformed metadata and empty firmware strings."""
+    if isinstance(value, str) and 0 < len(value.strip()) <= 255:
+        return value.strip()
+    return None
 
 
 class ArmmeBaseEntity[CoordinatorT: ArmmeDataUpdateCoordinator | MqttCoordinator](
@@ -34,12 +86,12 @@ class ArmmeBaseEntity[CoordinatorT: ArmmeDataUpdateCoordinator | MqttCoordinator
             coordinator.entry.unique_id or device.serial_no or str(device.device_id)
         )
         self._attr_unique_id = f"{serial}-{suffix}"
-        self._attr_device_info = DeviceInfo(
+        self._attr_device_info = dr.DeviceInfo(
             identifiers={(DOMAIN, serial)},
             manufacturer="ArmME",
             name=device.name or coordinator.entry.title,
             model=device.device_type_name,
-            sw_version=device.version_panel or device.version_com,
+            sw_version=coordinator.firmware_version,
         )
         if name is not None:
             self._attr_name = name

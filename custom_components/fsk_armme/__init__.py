@@ -15,9 +15,11 @@ from homeassistant.helpers.service import async_register_platform_entity_service
 from homeassistant.helpers.typing import ConfigType
 
 from .api import whole_number
-from .const import DOMAIN, PLATFORMS
+from .const import CONF_MQTT_BLOCK, DOMAIN, PLATFORMS
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
+from .entity import async_track_firmware
 from .mqtt import MqttCoordinator, MqttEntry, is_mqtt
+from .mqtt_trace import clear_attempt
 from .session_recovery import (
     async_clear_block,
     async_report_block,
@@ -59,8 +61,16 @@ async def async_setup_entry(
         monitor = MqttCoordinator(hass, entry)
         await monitor.async_start()
         entry.runtime_data = monitor
+        async_track_firmware(monitor)
         await hass.config_entries.async_forward_entry_setups(entry, monitor.platforms)
         return
+    # A stop during an options reload can arrive after Force MQTT was turned
+    # off. Never let the replacement HTTPS coordinator replay that code.
+    if entry.data.get(CONF_MQTT_BLOCK):
+        async_report_block(hass, entry, "mqtt_stopped")
+        raise ConfigEntryError(
+            translation_domain=DOMAIN, translation_key="mqtt_stopped"
+        )
     if reason := blocked_reason(entry):
         delay = async_retry_after(hass, entry)
         if delay is None or delay > 0:
@@ -86,6 +96,7 @@ async def async_setup_entry(
         raise
     async_clear_block(hass, entry)
     entry.runtime_data = coordinator
+    async_track_firmware(coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
 
@@ -94,6 +105,7 @@ async def async_remove_entry(
 ) -> None:
     """Discard the wait, scan deadline and notice when the user removes the panel."""
     clear_scan_deadline(hass, entry.entry_id)
+    clear_attempt(hass, entry.entry_id)
     async_clear_block(hass, entry)
 
 
@@ -101,6 +113,7 @@ async def async_unload_entry(
     hass: HomeAssistant, entry: ArmmeConfigEntry | MqttEntry
 ) -> None:
     """Drain in-flight transactions before a replacement client may open the panel."""
-    platforms = entry.runtime_data.platforms if is_mqtt(entry) else PLATFORMS
+    runtime = entry.runtime_data
+    platforms = runtime.platforms if isinstance(runtime, MqttCoordinator) else PLATFORMS
     await hass.config_entries.async_unload_platforms_or_raise(entry, platforms)
     await entry.runtime_data.async_drain()

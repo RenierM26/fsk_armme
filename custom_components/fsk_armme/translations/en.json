@@ -17,7 +17,11 @@
           "device_id": "Alarm panel",
           "panel_code": "Panel code",
           "partition": "Primary partition",
-          "read_only": "Read-only mode"
+          "read_only": "Read-only mode",
+          "force_mqtt": "Force MQTT (experimental)"
+        },
+        "data_description": {
+          "force_mqtt": "Use ArmME’s cloud broker instead of HTTPS polling. This disables controls and can leave monitoring unavailable. Leave the panel code blank for communicator data only. If supplied, the code is sent to the broker and renewed about every 170 seconds. Home Assistant receives diagnostic events."
         }
       },
       "reauth_confirm": {
@@ -30,7 +34,7 @@
       },
       "reconfigure": {
         "title": "Update ArmME credentials",
-        "description": "Enter your account password and numeric panel code. On MQTT entries only, leave the code blank for communicator diagnostics without a panel session. After a stopped panel session, verify it has ended before providing a code. Saving starts monitoring, not an alarm command.",
+        "description": "Enter your account password and numeric panel code. On MQTT entries only, leave the code blank for communicator diagnostics without a panel session. After a stopped panel session, verify it has ended before providing a code. Saving starts monitoring, not an alarm command. With Force MQTT, leaving the code blank also removes the saved HTTPS code. You will need it to resume polling.",
         "data": {
           "password": "Password",
           "panel_code": "Panel code",
@@ -90,14 +94,16 @@
           "session_timeout": "Confirmed session timeout",
           "communicator_interval": "Communicator refresh interval (seconds)",
           "wifi_diagnostics": "Wi-Fi diagnostics",
-          "extra_partitions": "Additional partitions to monitor"
+          "extra_partitions": "Additional partitions to monitor",
+          "force_mqtt": "Force MQTT (experimental)"
         },
         "data_description": {
           "read_only": "Block all arm, disarm and bypass commands. Monitoring still uses your saved panel code.",
           "session_timeout": "Choose 30 seconds only if that expiry is confirmed for your panel. Custom numbers are whole minutes (5–1440). After the wait, Home Assistant uses the saved code to check status, never to repeat a command. If unsure, keep manual recovery.",
           "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
           "wifi_diagnostics": "Check the router and server link every five minutes. Signal bars require a scan every fifteen minutes. Address modes can store the local IP address, gateway and subnet mask in Home Assistant history.",
-          "extra_partitions": "Adds read-only zone sensors. Selecting the primary partition here has no effect."
+          "extra_partitions": "Adds read-only zone sensors. Selecting the primary partition here has no effect.",
+          "force_mqtt": "Try read-only monitoring on ArmME’s cloud broker instead of HTTPS polling. No automatic fallback. Choose whether to send the saved code on the next screen."
         }
       },
       "init_mqtt": {
@@ -106,10 +112,24 @@
         "data": {
           "include_sim_suffix": "Show the last four SIM card digits"
         }
+      },
+      "force_mqtt": {
+        "title": "Force MQTT (experimental)",
+        "description": "ArmME advertises HTTPS. This tries the cloud broker with your account credentials, without changing the device. HTTPS polling and all controls stop. Monitoring may be unavailable. Listen for `fsk_armme_mqtt` under Developer tools → Events. Turn Force MQTT off to resume HTTPS with your saved settings and code. If a panel session was used, verify it has ended before switching.",
+        "data": {
+          "force_mqtt": "Force MQTT",
+          "mqtt_panel": "Use the saved panel code for read-only panel monitoring",
+          "include_sim_suffix": "Show the last four SIM card digits"
+        },
+        "data_description": {
+          "mqtt_panel": "Off: communicator data only, no PIN. On: sends the PIN to ArmME’s broker and renews the session about every 170 seconds. After an unexpected stop, check the session and use Reconfigure.",
+          "include_sim_suffix": "Home Assistant may store the digits in entity history. They are excluded from MQTT events and downloads."
+        }
       }
     },
     "abort": {
-      "options_changed": "ArmME settings or selected partitions changed while this form was open. Nothing was saved. Reopen Configure and check the partition names, numbers and read-only mode before saving."
+      "options_changed": "ArmME settings or selected partitions changed while this form was open. Nothing was saved. Reopen Configure and check the partition names, numbers and read-only mode before saving.",
+      "session_blocked": "Resolve the previous session or code refusal before enabling MQTT. Check that the session ended and use Reconfigure."
     },
     "error": {
       "cannot_verify_partition": "ArmME couldn't verify the selected partitions or your access. Nothing was saved. Check the connection, panel and account permissions, or keep the current targets to change other settings.",
@@ -511,7 +531,7 @@
     },
     "mqtt_stopped": {
       "title": "ArmME MQTT monitoring stopped for {entry}",
-      "description": "Verify the device, account and connection. For communicator-only monitoring, reload the entry. If a panel code was used, check that the previous session ended and use **Reconfigure** to enter your password and code again. Leave the code blank for communicator diagnostics only. No alarm command was sent."
+      "description": "Verify the device, account and connection. For communicator-only monitoring, reload the entry. If a panel code was used, check that the previous session ended and use **Reconfigure** to enter your password and code again. Leave the code blank for communicator diagnostics only. No alarm command was sent. For an HTTPS device, turn Force MQTT off under Configure to return to polling. A blocked PIN still requires Reconfigure."
     }
   },
   "services": {

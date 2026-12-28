@@ -18,7 +18,9 @@ from homeassistant.loader import async_get_integration
 
 from .const import (
     CONF_EXTRA_PARTITIONS,
+    CONF_FORCE_MQTT,
     CONF_MQTT_BLOCK,
+    CONF_MQTT_PANEL,
     CONF_PANEL_CODE,
     CONF_SESSION_TIMEOUT,
     DOMAIN,
@@ -27,6 +29,7 @@ from .const import (
 from .coordinator import ArmmeConfigEntry
 from .health import setup_reason
 from .mqtt import MqttEntry, is_mqtt
+from .mqtt_trace import last_attempt
 from .session_recovery import blocked_reason, session_wait_seconds, timeout_seconds
 
 # Core can append Repairs to the file separately from the integration data.
@@ -53,8 +56,15 @@ def _mqtt_details(entry: MqttEntry) -> dict[str, Any]:
         "panel_monitoring": entry.data.get(CONF_PANEL_CODE) is not None,
         "session_blocked": bool(entry.data.get(CONF_MQTT_BLOCK)),
     }
+    if entry.options.get(CONF_FORCE_MQTT) is True:
+        details.update(
+            force_mqtt=True,
+            panel_monitoring=entry.options.get(CONF_MQTT_PANEL) is True
+            and bool(entry.data.get(CONF_PANEL_CODE)),
+        )
     if entry.state is ConfigEntryState.LOADED:
         monitor = entry.runtime_data
+        details["panel_monitoring"] = monitor.panel_monitoring
         radio = monitor.data.communicator
         details.update(monitor.incident.attributes())
         details.update(
@@ -89,6 +99,8 @@ async def async_get_config_entry_diagnostics(
             **packages,
         },
     }
+    if attempt := last_attempt(hass, entry.entry_id):
+        common["last_forced_mqtt"] = attempt
     if entry.state in (ConfigEntryState.SETUP_ERROR, ConfigEntryState.SETUP_RETRY):
         reason = setup_reason(
             entry.error_reason_translation_domain, entry.error_reason_translation_key

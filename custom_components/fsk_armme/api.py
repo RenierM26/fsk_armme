@@ -21,6 +21,7 @@ from .const import (
 
 if TYPE_CHECKING:
     from .coordinator import ArmmeConfigEntry
+    from .mqtt import MqttEntry
 
 
 def whole_number(value: object) -> int | None:
@@ -43,7 +44,7 @@ def partition_number(value: object, limit: int = 0) -> int | None:
     return number if not limit or number <= limit else None
 
 
-def configured_partition(entry: ArmmeConfigEntry) -> int | None:
+def configured_partition(entry: ArmmeConfigEntry | MqttEntry) -> int | None:
     """Retain the data-only v1 fallback without guessing an invalid saved target."""
     return partition_number(
         entry.options.get(

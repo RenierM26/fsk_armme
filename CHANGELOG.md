@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fix Device info to show the communicator firmware instead of a panel
+  version or date. Refresh it from existing HTTPS or MQTT readings.
+- Add [Force MQTT](README.md#force-mqtt-experimental) for compatible HTTPS
+  entries. Off by default. This replaces polling with read-only monitoring.
+  A saved HTTPS PIN is not sent to the broker without separate consent.
+  Listen for `fsk_armme_mqtt` or inspect `last_forced_mqtt` in diagnostics
+  for sanitized results, including first-read timeouts. No migration or
+  entity ID changes are required. Turn it off to return to HTTPS.
+
 - Show monitoring mode, the latest failure reason and outage timing in
   [Monitoring status](README.md#monitoring-health). Add setup, session wait
   and HTTPS partition coverage details to support downloads. Device downloads

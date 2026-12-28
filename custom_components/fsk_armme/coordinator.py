@@ -57,6 +57,7 @@ from .const import (
     COMMUNICATOR_INTERVAL,
     CONF_COM_INTERVAL,
     CONF_EXTRA_PARTITIONS,
+    CONF_FORCE_MQTT,
     CONF_PANEL_CODE,
     CONF_PENDING_ASSIGNMENT,
     CONF_READ_ONLY,
@@ -97,6 +98,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     _entry_options: Mapping[str, Any]
     client: AsyncArmMEClient
     device: DeviceSummary
+    firmware_version: str | None = None
     names: DeviceConfigNames
     capability: DeviceCapability
 
@@ -211,7 +213,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         state = self.entry.state
         data = self.entry.data
         options = self.entry.options
-        if not valid_panel_code(data[CONF_PANEL_CODE]):
+        if not valid_panel_code(data.get(CONF_PANEL_CODE)):
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="invalid_code"
             )
@@ -626,7 +628,6 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         labels = (
             self.device.name,
             self.device.device_type_name,
-            self.device.version_panel or self.device.version_com,
             self.names.partition_names,
             self.names.zone_names,
             self.names.input_names,
@@ -682,6 +683,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Close the write gate as soon as the option is saved, including during reload."""
         return (
             self._read_only
+            or self.entry.options.get(CONF_FORCE_MQTT) is True
             or self.entry.options.get(CONF_READ_ONLY, False) is not False
         )
 

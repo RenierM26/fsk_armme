@@ -85,11 +85,12 @@ refer to. Review any automations using them before changing partitions.
 
 ## ArmME MQTT
 
-When adding a device, the integration uses the transport advertised by ArmME.
-Only an enabled device explicitly marked `IsRest=false` with an unambiguous
-decimal communicator serial can use MQTT. Account discovery is still HTTPS.
-Existing HTTPS entries do not switch transport, and MQTT is not a fallback
-when polling or Wi-Fi fails. You do not need Home Assistant’s MQTT integration.
+By default the integration uses the transport advertised by ArmME. Automatic
+MQTT enrollment requires an enabled device explicitly marked `IsRest=false`
+with an unambiguous decimal communicator serial. Account discovery is still
+HTTPS. An HTTPS entry never switches automatically if polling or Wi-Fi fails.
+[Force MQTT](#force-mqtt-experimental) is an explicit, local override.
+You do not need Home Assistant’s MQTT integration.
 
 The client connects directly to ArmME’s cloud broker over authenticated,
 certificate-verified secure WebSockets, using the account login. Choose
@@ -128,6 +129,54 @@ stop, including a loss detected while the entry is reloading. Check that
 the session ended, then use
 **Reconfigure** to enter credentials again. Leaving the code blank switches
 to communicator-only monitoring. This is separate from HTTPS session recovery.
+
+### Force MQTT (experimental)
+
+Use this to check whether an HTTPS communicator also sends MQTT data. It
+changes **only Home Assistant's connection**, not the account, communicator
+or broker provisioning. **It replaces HTTPS polling and disables all alarm
+and bypass controls.** Existing HTTPS-only entities may become unavailable.
+There is no automatic fallback if the broker is silent.
+
+1. Before switching, open **Developer tools → Events**, enter
+   `fsk_armme_mqtt` and start listening.
+2. In **Settings → Devices & services → FSK ArmME → Configure**, select
+   **Force MQTT** and review the next screen. Leave **Use the saved panel
+   code** off to start with communicator diagnostics only: the account login
+   is used but no panel PIN is sent. For a new entry, select **Force MQTT**
+   on the panel form and leave the code blank for the same result.
+3. Only opt into panel monitoring if you want to send the code to ArmME's
+   broker and renew the session as described above. A new entry uses the
+   code you enter. Account access, serial identity and assignment checks
+   still apply. The override requires a known HTTPS device (`IsRest=true`)
+   with a valid, unambiguous decimal serial.
+4. To restore HTTPS, verify any panel session has ended, then turn **Force
+   MQTT** off in **Configure**. This works even if setup failed. Your HTTPS
+   settings apply again. If no PIN is stored, supply it when prompted. A
+   refusal or uncertain PIN session remains blocked across a switch: verify
+   the session and use **Reconfigure**. In forced mode, reconfiguring with
+   a blank code removes the saved code for both transports.
+
+**Reading the result.** The event's `event` field progresses from
+`discovering` to `connecting` and then `update`, `failed`, `disconnected`
+or `stopped`. Connecting means an attempt, **not** broker acceptance.
+The local `config_entry_id` distinguishes entries. Download entry or device
+diagnostics and look for `last_forced_mqtt` for the last attempt without
+that ID, even after a failed setup or return to HTTPS. This in-memory
+summary resets on the next attempt, entry removal or Home Assistant restart.
+Events may be retained in Home Assistant history.
+
+- `snapshot_count` counts the first SDK snapshot and subsequent visible
+  changes. `changed_fields`, `reported_fields`, Wi-Fi flags and permitted
+  partition and zone counts summarize decoded data. Counts describe the
+  current merged snapshot, not individual messages. No raw payload, topic,
+  name, serial, SIM digits, code, alarm state or zone value is included.
+- `initial_timeout` with zero snapshots means no usable initial state within
+  the SDK's 15-second wait. Panel monitoring needs partition or zone data;
+  communicator data alone does not complete setup in that mode. The SDK
+  does not expose every packet, so this cannot prove the broker sent nothing.
+  `early_disconnect`, `subscription_refused` and `panel_refused_or_closed`
+  distinguish other outcomes. Downloads do not retry or contact the broker.
 
 ## Monitoring options
 
@@ -307,6 +356,10 @@ sessions, scans or subscriptions.
   duration** if needed; they are disabled by default to limit recorder writes.
   Duration measures the complete poll in milliseconds, including waiting for
   other operations, additional partitions and Close. It is not a ping.
+- **Device info → Firmware** uses the communicator version from HTTPS
+  `ComStatus.VersionNumber` or MQTT `Info.FWV`, falling back to `VersionCom`
+  when live firmware is not yet available. The panel version (sometimes a
+  date) and cellular modem firmware are separate readings.
 - **Panel details:** When reported, see panel firmware, configuration version,
   serial protocol, serial readiness and the raw serial state code. The code
   is not a device serial number. Wireless peripherals are distinct from
