@@ -27,7 +27,7 @@ from .const import (
     DOMAIN,
     PLATFORMS,
 )
-from .coordinator import ArmmeConfigEntry
+from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .health import setup_reason
 from .mqtt import MqttEntry, is_mqtt
 from .mqtt_trace import last_attempt, mqtt_setup_reason
@@ -35,6 +35,38 @@ from .session_recovery import blocked_reason, session_wait_seconds, timeout_seco
 
 # Core can append Repairs to the file separately from the integration data.
 ISSUE_KEYS_TO_REDACT = {"entry"}
+
+
+def _assignment_counts(coordinator: ArmmeDataUpdateCoordinator) -> dict[str, int]:
+    """Count only authoritative live rows, never names, numbers or activity."""
+    counts = {
+        "checked": 0,
+        "unavailable": 0,
+        "included": 0,
+        "excluded": 0,
+        "unknown": 0,
+    }
+    if not coordinator.last_update_success:
+        return counts
+    for target, rows in {
+        coordinator.partition: coordinator.data.zones,
+        **coordinator.extra_zones,
+    }.items():
+        if (
+            not coordinator.visible_partition(target)
+            or coordinator.partition_status(target) is None
+        ):
+            continue
+        if target in coordinator.zone_assignments:
+            counts["checked"] += 1
+            if coordinator.zone_assignments[target] is None:
+                counts["unavailable"] += 1
+        for number in range(1, len(rows) + 1):
+            member = coordinator.zone_membership(number, target)
+            counts[
+                "unknown" if member is None else "included" if member else "excluded"
+            ] += 1
+    return counts
 
 
 def _time(value: datetime | None) -> str | None:
@@ -154,13 +186,20 @@ async def async_get_config_entry_diagnostics(
                 coordinator.partition
             ),
             "primary_reporting": coordinator.last_update_success
-            and snapshot.partition_available,
-            "extras_configured": len(entry.options.get(CONF_EXTRA_PARTITIONS, ())),
+            and coordinator.visible_partition(coordinator.partition)
+            and coordinator.partition_status(coordinator.partition) is not None,
+            "extras_configured": len(coordinator.extra_partitions)
+            if coordinator.automatic
+            else len(entry.options.get(CONF_EXTRA_PARTITIONS, ())),
             "extras_eligible": len(coordinator.extra_partitions),
             # A later bulk report may omit an extra whose zone read succeeded.
             "extras_reporting": sum(
                 coordinator.partition_status(number) is not None
-                for number in coordinator.extra_zones
+                for number in (
+                    coordinator.extra_partitions
+                    if coordinator.automatic
+                    else coordinator.extra_zones
+                )
             )
             if coordinator.last_update_success
             else 0,
@@ -188,14 +227,25 @@ async def async_get_config_entry_diagnostics(
         else None,
         "communicator_seconds": coordinator.communicator_seconds,
         "read_only": coordinator.read_only,
+        "stay_only": coordinator.stay_only,
+        "automatic_discovery": coordinator.automatic,
+        "control_policy": "monitor" if coordinator.read_only else coordinator.policy,
+        "discovered_partitions": len(coordinator.inventory.partitions)
+        if coordinator.inventory
+        else None,
+        "discovered_profiles": len(coordinator.inventory.profiles)
+        if coordinator.inventory
+        else None,
+        "zone_assignments": _assignment_counts(coordinator),
         "extra_partition_count": len(coordinator.extra_partitions),
         "bypass": {
             "blocked_reason": coordinator.bypass_blocked_reason,
-            "reported_zones": len(coordinator.data.zones),
-            "controllable_zones": (
-                0
-                if coordinator.bypass_blocked_reason
-                else min(len(coordinator.data.zones), capability.zones)
+            "reported_zones": len(coordinator.data.zones)
+            if coordinator.visible_partition(coordinator.partition)
+            else 0,
+            "controllable_zones": sum(
+                coordinator.can_bypass(number)
+                for number in range(1, len(snapshot.zones) + 1)
             ),
         },
         "capabilities": {

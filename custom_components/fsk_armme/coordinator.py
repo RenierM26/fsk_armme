@@ -1,33 +1,41 @@
 """One HTTPS polling and command lifecycle per ArmME config entry."""
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import logging
 import math
 from time import monotonic, perf_counter
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from pyfskelec import (
     ArmMEAuthError,
     ArmMERequestError,
     CommandRejectedError,
+    ControlTarget,
     DeviceCapability,
     DeviceSummary,
+    PanelIdentityError,
+    PanelInventory,
     PanelOpenNotSentError,
     PanelOpenRejectedError,
     PanelSessionError,
+    PartitionAccess,
+    PartitionMode,
     PartitionStateRejectedError,
     PartitionStatus,
+    WifiMode,
+    ZoneAssignments,
     ZoneStatus,
     bypass_blocked_reason as sdk_bypass_blocked_reason,
     control_blocked_reason,
     valid_panel_code,
 )
-from pyfskelec.async_client import AsyncArmMEClient, MonitoringSnapshot
+from pyfskelec.async_client import AsyncArmMEClient, MonitoringSnapshot, PanelView
 from pyfskelec.models import DeviceConfigNames
+from pyfskelec.panel import PartitionView
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
@@ -47,26 +55,31 @@ from homeassistant.helpers.update_coordinator import (
 from homeassistant.util import dt as dt_util
 
 from .api import (
-    PanelIdentityError,
     async_bind_serial,
     async_get_bound_panel,
+    automatic_inventory,
     configured_partition,
     create_client,
+    matches_entry,
 )
 from .const import (
     COMMUNICATOR_INTERVAL,
+    CONF_AUTOMATIC,
     CONF_COM_INTERVAL,
     CONF_EXTRA_PARTITIONS,
     CONF_MQTT_ONLY,
     CONF_PANEL_CODE,
     CONF_PENDING_ASSIGNMENT,
+    CONF_POLICY,
     CONF_READ_ONLY,
     CONF_SESSION_UNCONFIRMED,
+    CONF_STAY_ONLY,
     CONF_UPDATE_INTERVAL,
     CONF_WIFI,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MIN_UPDATE_INTERVAL,
+    POLICIES,
 )
 from .health import FailureReason, MonitoringIncident, poll_reason
 from .session_recovery import async_retry_after, blocked_reason, defer_session
@@ -81,7 +94,7 @@ _ACCESS_RECHECK_INTERVAL = timedelta(minutes=5).total_seconds()
 _MONITORING_ACCESS_INTERVAL = timedelta(minutes=15).total_seconds()
 
 type ArmmeConfigEntry = ConfigEntry[ArmmeDataUpdateCoordinator]
-type Mode = Literal["stay", "away", "sleep", "disarm"]
+type Mode = PartitionMode
 
 
 @dataclass(slots=True)
@@ -134,6 +147,14 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             )
         self.partition = partition
         self._read_only = entry.options.get(CONF_READ_ONLY, False) is not False
+        self._stay_only = entry.options.get(CONF_STAY_ONLY, False)
+        self.automatic = entry.options.get(CONF_AUTOMATIC) is True
+        policy = entry.options.get(CONF_POLICY, "legacy")
+        self.policy = policy if policy in ("legacy", *POLICIES) else "monitor"
+        self._panel_view: PanelView | None = None
+        self._manual_alarms: dict[int, PartitionView] = {}
+        self.inventory: PanelInventory | None = None
+        self.identified_zones: dict[int, frozenset[int]] = {}
         self.communicator_seconds = int(
             entry.options.get(CONF_COM_INTERVAL, COMMUNICATOR_INTERVAL.total_seconds())
         )
@@ -150,8 +171,12 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self._needs_rediscovery = False
         self._refresh_access_at: float | None = None
         self.extra_partitions: tuple[int, ...] = ()
+        self._zone_partitions: tuple[int, ...] = (self.partition,)
         self.extra_zones: dict[int, tuple[ZoneStatus, ...]] = {}
         self._extra_statuses: dict[int, PartitionStatus] = {}
+        # A missing key is due for discovery; None is an inconclusive lookup.
+        self.zone_assignments: dict[int, ZoneAssignments | None] = {}
+        self._refresh_links = True
         # Extend the SDK transaction boundary through state publication and unload.
         self._transaction = asyncio.Lock()
         self._closing = False
@@ -274,7 +299,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key="cannot_connect"
             ) from None
-        if capability.device_type_id != device.device_type_id:
+        if not capability.matches_device(device):
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key="bad_capability"
             )
@@ -297,11 +322,39 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self.names = names
         self._needs_rediscovery = False
         self._refresh_access_at = None
-        self._set_scope(device, capability)
+        try:
+            self._set_scope(device, capability)
+        except PanelIdentityError:
+            self._needs_rediscovery = True
+            raise UpdateFailed(
+                translation_domain=DOMAIN, translation_key="bad_capability"
+            ) from None
+        # Keep the previous mapping visible until the new batch is complete.
+        self._refresh_links = True
 
     @callback
     def _set_scope(self, device: DeviceSummary, capability: DeviceCapability) -> None:
         """Apply account and capability changes before publishing any cached rows."""
+        inventory = None
+        if self.automatic:
+            inventory = automatic_inventory(device, capability, self.names)
+            if inventory is None:
+                raise PanelIdentityError("Invalid automatic discovery metadata")
+        if inventory and self.data and self.data.scoped is not None:
+            # A newly granted row must be observed again. A sibling command
+            # can revoke and restore a grant between two regular polls.
+            allowed = inventory.partitions
+            self.data = replace(
+                self.data,
+                scoped={n: row for n, row in self.data.scoped.items() if n in allowed},
+            )
+            self.zone_assignments = {
+                n: row for n, row in self.zone_assignments.items() if n in allowed
+            }
+            self.identified_zones = {
+                n: ids for n, ids in self.identified_zones.items() if n in allowed
+            }
+        self.inventory = inventory
         self.device = device
         self.capability = capability
         # Access and capabilities can change even if all status rows match.
@@ -311,7 +364,11 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             sorted(
                 {
                     n
-                    for n in self._entry_options.get(CONF_EXTRA_PARTITIONS, ())
+                    for n in (
+                        inventory.partitions
+                        if inventory
+                        else self._entry_options.get(CONF_EXTRA_PARTITIONS, ())
+                    )
                     if type(n) is int
                     and n != self.partition
                     and 1 <= n <= self.capability.partitions
@@ -320,10 +377,17 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             )
         )
 
+        # Read only the zone feeds we publish. Alarm monitoring still covers
+        # every assigned partition. Recompute both scopes on grant changes.
+        sources = self.extra_partitions
+        if self.automatic and not capability.zone_partition_status:
+            # Without a membership route, additional zone lists can repeat
+            # the entire panel. Keep only explicitly selected manual feeds.
+            manual = self._entry_options.get(CONF_EXTRA_PARTITIONS, ())
+            sources = tuple(n for n in sources if n in manual)
+        self._zone_partitions = (self.partition, *sources)
         self.extra_zones = {
-            number: zones
-            for number, zones in self.extra_zones.items()
-            if number in self.extra_partitions
+            n: rows for n, rows in self.extra_zones.items() if n in sources
         }
         self._extra_statuses = {
             number: row
@@ -331,19 +395,11 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             if number in self.extra_partitions
         }
 
-    @property
-    def _single_partition_only(self) -> bool:
-        """Whether discovery selects individual reads instead of a bulk report."""
-        return (
-            self.capability.partition_status
-            and not self.capability.partition_all_status
-        )
-
     def _check_primary_access(self) -> None:
         """Never start a batch whose required primary read would be denied."""
-        if not self._single_partition_only or self.device.has_partition_access(
-            self.partition
-        ):
+        if (
+            not self.automatic and not self.capability.single_partition_only
+        ) or self.device.has_partition_access(self.partition):
             return
 
         # This is a confirmed denial, not a transport error. Keep the login.
@@ -373,8 +429,11 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             for n in targets
         ):
             self._recheck_access_within(_ACCESS_RECHECK_INTERVAL)
-        elif snapshot.single_partition is not None or self._entry_options.get(
-            CONF_EXTRA_PARTITIONS
+        elif (
+            self.automatic
+            or snapshot.single_partition is not None
+            or self._entry_options.get(CONF_EXTRA_PARTITIONS)
+            or self.capability.zone_partition_status
         ):
             self._recheck_access_within(_MONITORING_ACCESS_INTERVAL)
 
@@ -445,7 +504,42 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         elif isinstance(err.__cause__, PanelOpenRejectedError):
             self._record_open_rejection(pin)
 
-    async def _read_primary(self, pin: str) -> MonitoringSnapshot:
+    async def _read_partition(
+        self,
+        pin: str,
+        number: int,
+        links: dict[int, ZoneAssignments | None],
+        *,
+        wifi: WifiMode = "off",
+    ) -> MonitoringSnapshot:
+        """Fetch optional membership once per access check, never in a recovery probe."""
+        due = (
+            self.capability.zone_partition_status
+            and self.capability.zones > 0
+            and number not in links
+            and control_blocked_reason(self.device, self.capability, number) is None
+        )
+        snapshot = await self.client.read_snapshot(
+            self.device,
+            pin,
+            partition=number,
+            capability=self.capability,
+            wifi=wifi,
+            include_zone_assignments=due and not self._recovering,
+        )
+        if due and self._recovering:
+            # The probe confirms the primary only. Do not register all panel
+            # zones before the first normal poll can check their assignments.
+            return replace(snapshot, zones=())
+        if due:
+            links[number] = snapshot.zone_assignments
+        if snapshot.zone_assignments is not None:
+            return replace(snapshot, zone_assignments=None)
+        return snapshot
+
+    async def _read_primary(
+        self, pin: str, links: dict[int, ZoneAssignments | None]
+    ) -> MonitoringSnapshot:
         """Publish Wi-Fi readings only after a normal poll has confirmed Close."""
         if (
             self._recovering
@@ -453,17 +547,11 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             or self.entry.options is not self._entry_options
             or self.wifi.mode == "off"
         ):
-            primary = await self.client.read_snapshot(
-                self.device, pin, partition=self.partition, capability=self.capability
-            )
+            primary = await self._read_partition(pin, self.partition, links)
         else:
             requested = self.wifi.due()
-            primary = await self.client.read_snapshot(
-                self.device,
-                pin,
-                partition=self.partition,
-                capability=self.capability,
-                wifi=requested,
+            primary = await self._read_partition(
+                pin, self.partition, links, wifi=requested
             )
             primary = self.wifi.apply(primary, requested)
         if self._recovering and not primary.partition_available:
@@ -473,6 +561,92 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             )
         if self._recovering or self._entry_data.get(CONF_PENDING_ASSIGNMENT):
             self._confirm_setup()
+        return primary
+
+    async def _read_automatic(self, pin: str) -> MonitoringSnapshot:
+        """Commit one scoped batch only after confirmed Close and an entry check."""
+        pending = self._entry_data.get(CONF_PENDING_ASSIGNMENT)
+        recovering = self._recovering
+        device = self.device
+        if recovering:
+            # _check_primary_access already verified this grant. Narrow only the
+            # SDK read scope: zone_partitions alone does not filter bulk alarms
+            # or prevent individual status requests for the other partitions.
+            device = replace(
+                device, partition_access=[PartitionAccess(self.partition, role=0)]
+            )
+        poll_wifi = self.wifi.enabled and not pending and not recovering
+        requested: WifiMode = self.wifi.due() if poll_wifi else "off"
+        batch = await self.client.read_panel(
+            device,
+            pin,
+            partition=self.partition,
+            capability=self.capability,
+            names=self.names,
+            include_zone_assignments=self._refresh_links and not recovering,
+            zone_partitions=(self.partition,) if recovering else self._zone_partitions,
+            wifi=requested,
+        )
+        if (
+            self._closing
+            or self.entry.data is not self._entry_data
+            or self.entry.options is not self._entry_options
+        ):
+            raise UpdateFailed("Entry changing")
+        if recovering:
+            if not batch.primary.partition_available:
+                raise UpdateFailed(
+                    translation_domain=DOMAIN, translation_key="unavailable"
+                )
+            # Recheck access and membership on the first normal poll.
+            self._refresh_access_at = monotonic()
+        if pending or recovering:
+            self._confirm_setup()
+        primary = self._apply_automatic_zones(batch)
+        if poll_wifi:
+            primary = self.wifi.apply(primary, requested)
+        self._schedule_access_recheck(primary)
+        self._check_entity_labels()
+        return primary
+
+    def _apply_automatic_zones(self, batch: PanelView) -> MonitoringSnapshot:
+        """Publish only feeds covered by the current membership check."""
+        if self._refresh_links:
+            self.zone_assignments = batch.assignments
+            self._last_published = None
+        elif self.zone_assignments:
+            # Membership is refreshed on the access-check schedule.
+            batch = replace(batch, assignments=self.zone_assignments)
+        self._refresh_links = False
+        primary = batch.primary
+        if self.capability.zone_partition_status:
+            # The SDK records an ID set (possibly empty) for each received
+            # feed. A missing key in assignments means it missed the check,
+            # unlike None, which is a completed but inconclusive check.
+            unchecked = batch.identified_zones.keys() - batch.assignments.keys()
+            if unchecked:
+                self._refresh_links = True
+                if self.partition in unchecked:
+                    primary = replace(primary, zones=())
+                batch = replace(
+                    batch,
+                    extra_zones={
+                        n: rows
+                        for n, rows in batch.extra_zones.items()
+                        if n not in unchecked
+                    },
+                    identified_zones={
+                        n: ids
+                        for n, ids in batch.identified_zones.items()
+                        if n not in unchecked
+                    },
+                )
+        batch = batch.with_previous_zone_ids(self.identified_zones)
+        if self.identified_zones != batch.identified_zones:
+            self._last_published = None
+        self.identified_zones = batch.identified_zones
+        self.extra_zones = batch.extra_zones
+        self._extra_statuses = {}
         return primary
 
     async def _read_snapshot(self) -> MonitoringSnapshot:
@@ -506,6 +680,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             self._check_primary_access()
             pin = self.entry.data[CONF_PANEL_CODE]
             try:
+                if self.automatic:
+                    return await self._read_automatic(pin)
+                links = {} if self._refresh_links else self.zone_assignments.copy()
                 extra: dict[int, tuple[ZoneStatus, ...]] = {}
                 statuses: dict[int, PartitionStatus] = {}
                 refreshed_at: datetime | None = None
@@ -514,12 +691,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     # Each SDK read owns a full session. Never overlap, reuse or
                     # retry it. An uncertain session or refused PIN stops the batch.
                     try:
-                        observed = await self.client.read_snapshot(
-                            self.device,
-                            pin,
-                            partition=number,
-                            capability=self.capability,
-                        )
+                        observed = await self._read_partition(pin, number, links)
                     except (
                         PanelSessionError,
                         PanelOpenRejectedError,
@@ -552,21 +724,45 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                         raise UpdateFailed("Entry changing")
                     if self._needs_rediscovery:
                         targets = self.extra_partitions
+                        previous = self.capability
                         await self._async_setup()
                         self._check_primary_access()
-                        if self.extra_partitions != targets:
+                        if (
+                            self.extra_partitions != targets
+                            or self.capability.zones != previous.zones
+                            or self.capability.zone_partition_status
+                            != previous.zone_partition_status
+                            or self.capability.partition_status
+                            != previous.partition_status
+                            or self.capability.partition_all_status
+                            != previous.partition_all_status
+                        ):
                             # Do not combine rows from different access scopes.
                             raise UpdateFailed("Monitored partitions changed")
                 # The primary report supersedes earlier rows on bulk panels.
-                primary = await self._read_primary(pin)
+                primary = await self._read_primary(pin, links)
                 # The SDK caches ComStatus per device. An extra read may have
                 # refreshed the value just reused by the primary in this batch.
                 if primary.communicator_cached and refreshed_at is not None:
                     self.poll_health.last_communicator = refreshed_at
+                # Publish membership with the corresponding rows. A cancellation
+                # or failed primary must not expose a partial mapping to listeners.
+                self._refresh_links = False
+                if links != self.zone_assignments:
+                    self.zone_assignments = links
+                    self._last_published = None
                 self.extra_zones = extra
                 self._extra_statuses = (
                     statuses if primary.single_partition is not None else {}
                 )
+                # A later grant check can remove controls without erasing
+                # the last authorized state. Never copy ungranted bulk rows.
+                panel = self._panel_for(primary)
+                self._manual_alarms = {
+                    n: row
+                    for n in panel.partition_statuses
+                    if (row := panel.partition(n)) is not None
+                }
                 self._schedule_access_recheck(primary)
                 self._check_entity_labels()
             except asyncio.CancelledError as err:
@@ -636,6 +832,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             self.names.zone_names,
             self.names.input_names,
             self.names.output_names,
+            self.names.button_names,
         )
         if self._entity_labels is None:
             self._entity_labels = labels
@@ -651,36 +848,73 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             self._closing = True
             self.hass.config_entries.async_schedule_reload(self.entry.entry_id)
 
+    def _panel_for(self, snapshot: MonitoringSnapshot) -> PanelView:
+        """Bind the supplied observations to current grants, including command updates."""
+        # Publication replaces, never mutates, these maps. Compare by
+        # identity: an equal reading may still carry a newer grant or label.
+        view = self._panel_view
+        if (
+            view is None
+            or view.primary is not snapshot
+            or view.extra_zones is not self.extra_zones
+            or view.assignments is not self.zone_assignments
+            or view.identified_zones is not self.identified_zones
+            or view.device is not self.device
+            or view.capability is not self.capability
+            or view.inventory is not self.inventory
+            or view.extra_statuses is not self._extra_statuses
+        ):
+            view = self._panel_view = PanelView(
+                snapshot,
+                self.extra_zones,
+                self.zone_assignments,
+                self.identified_zones,
+                device=self.device,
+                capability=self.capability,
+                inventory=self.inventory,
+                extra_statuses=self._extra_statuses,
+            )
+        return view
+
+    @property
+    def panel(self) -> PanelView:
+        """Return the current SDK view without any network I/O."""
+        return self._panel_for(self.data)
+
+    def alarm_observation(self, number: int) -> PartitionView | None:
+        """The last authorized manual observation is for display, never access."""
+        if not self.automatic:
+            return self._manual_alarms.get(number)
+        return self.panel.partition(number)
+
     @property
     def partition_statuses(self) -> dict[int, PartitionStatus]:
-        """Discover only the partitions observed during the current polling batch."""
-        return self._extra_statuses | self.data.partition_statuses
+        """Discover only granted observations from this batch."""
+        return self.panel.partition_statuses
+
+    def visible_partition(self, number: int) -> bool:
+        """Check scope even before the first batch has been published."""
+        return self.capability.visible_partition(self.device, number)
 
     def partition_status(self, number: int) -> PartitionStatus | None:
-        """Never substitute the first partition for a missing row."""
-        if self.data.single_partition is not None:
-            if number == self.partition:
-                return self.data.single_partition
-            return self._extra_statuses.get(number)
-        return (
-            self.data.partitions[number - 1]
-            if 1 <= number <= len(self.data.partitions)
-            else None
-        )
+        """Retain raw legacy positions for access rechecks, not public state."""
+        if self.automatic and not self.visible_partition(number):
+            return None
+        return self.data.partition_status(number, self._extra_statuses)
+
+    def zone_partitions(self, number: int) -> tuple[int, ...]:
+        """Return confirmed links for an activity entity."""
+        return self.panel.zone_partitions(number)
+
+    def zone_membership(self, number: int, partition: int | None = None) -> bool | None:
+        """Keep an unknown assignment distinct from an exclusion."""
+        return self.panel.zone_membership(number, partition)
 
     def zone_status(
         self, number: int, partition: int | None = None
     ) -> ZoneStatus | None:
-        """Never substitute the primary row for an unavailable extra partition."""
-        if partition is None:
-            rows = self.data.zones if self.data.partition_available else ()
-        else:
-            rows = (
-                self.extra_zones.get(partition, ())
-                if self.partition_status(partition)
-                else ()
-            )
-        return rows[number - 1] if 1 <= number <= len(rows) else None
+        """Use only a current, scoped zone reading."""
+        return self.panel.zone(number, partition)
 
     @property
     def read_only(self) -> bool:
@@ -688,7 +922,26 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         return (
             self._read_only
             or self.entry.options.get(CONF_MQTT_ONLY) is True
+            or self.policy not in ("legacy", "arm_only", "full")
+            or self.entry.options.get(CONF_POLICY, "legacy")
+            not in ("legacy", "arm_only", "full")
             or self.entry.options.get(CONF_READ_ONLY, False) is not False
+            or type(self._stay_only) is not bool
+            or type(self.entry.options.get(CONF_STAY_ONLY, False)) is not bool
+        )
+
+    @property
+    def stay_only(self) -> bool:
+        """Never widen permissions on a coordinator waiting to reload."""
+        return self._stay_only is True or self.entry.options.get(CONF_STAY_ONLY) is True
+
+    @property
+    def arm_only(self) -> bool:
+        """Keep disarm and bypass blocked during option changes."""
+        return (
+            self.policy == "arm_only"
+            or self.entry.options.get(CONF_POLICY) == "arm_only"
+            or (self.capability.single_partition_only and self.policy in POLICIES)
         )
 
     def can_control(self, partition: int) -> bool:
@@ -699,12 +952,24 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Use the SDK's account scope without disclosing assignments or roles."""
         if self.read_only:
             return "read_only"
-        # A targeted observation is not a full report for verified commands.
-        # Check both sides of a capability change until the next fresh poll.
-        if self._single_partition_only or (
-            self.data is not None and self.data.single_partition is not None
-        ):
-            return "single_partition_monitoring"
+        # Require matching discovery and observation until the next fresh poll.
+        single = self.data is not None and self.data.single_partition is not None
+        if self.capability.single_partition_only or single:
+            if not (
+                (self.stay_only or self.arm_only)
+                and self.capability.single_partition_only
+                and single
+            ):
+                return "single_partition_monitoring"
+            if not self.device.has_partition_access(self.partition):
+                return "partition_not_in_access_list"
+        if self.stay_only:
+            if not (single or self.capability.partition_all_status):
+                return "partition_status_unavailable"
+            if self.partition_status(partition) is None:
+                return "partition_unavailable"
+            if not self.capability.supports_stay(1):
+                return "stay_not_advertised"
         return control_blocked_reason(self.device, self.capability, partition)
 
     @property
@@ -712,6 +977,10 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Explain capability and access checks without exposing a zone or panel name."""
         if reason := self._control_blocked_reason(self.partition):
             return reason
+        if self.stay_only:
+            return "stay_only"
+        if self.arm_only:
+            return "arm_only"
         if reason := sdk_bypass_blocked_reason(self.capability):
             return reason
         if not self.last_update_success or not self.data.partition_available:
@@ -722,7 +991,9 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
 
     def can_bypass(self, zone: int) -> bool:
         """Registration is independent of permission to send a verified command."""
-        return self.bypass_blocked_reason is None and 1 <= zone <= self.capability.zones
+        return self.bypass_blocked_reason is None and self.panel.can_bypass(
+            self.partition, zone
+        )
 
     @callback
     def async_invalidate_metadata(self) -> None:
@@ -756,28 +1027,12 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 translation_domain=DOMAIN, translation_key="unavailable"
             )
 
-    async def _async_check_target(self, partition: int) -> None:
-        """Recheck the live account under the transaction lock, without a PIN."""
+    @callback
+    def _check_target(self, partition: int, target: ControlTarget) -> None:
+        """Apply the SDK's fresh account observation before allowing Open."""
         self._check_command_entry()
-        # A cached account denial can expire. Keep local capability and
-        # transport restrictions, then require live permission before Open.
-        if self._control_blocked_reason(partition) not in (
-            None,
-            "partition_not_in_access_list",
-        ):
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="rejected"
-            )
-        device_id = self.device.device_id
-        capability = await self.client.get_device_capability(device_id)
-        device, names = await async_get_bound_panel(
-            self.client, self.entry, verify_id=True
-        )
-        self._check_command_entry()
-        if (
-            device.device_type_id != self.device.device_type_id
-            or capability.device_type_id != device.device_type_id
-        ):
+        device, names, capability = target.device, target.names, target.capability
+        if not matches_entry(device, self.entry):
             raise PanelIdentityError("Changed control identity")
         if device.serial_no != self.device.serial_no:
             # Refuse this action, but pin the first verified serial before
@@ -789,11 +1044,18 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             or device.name != self.device.name
             or names.partition_names != self.names.partition_names
             or names.zone_names != self.names.zone_names
+            or names.button_names != self.names.button_names
         ):
             raise PanelIdentityError("Changed control labels")
         if device != self.device or capability != self.capability:
-            if device.partition_access != self.device.partition_access:
-                # Even a permitted command can discover a sibling's revocation.
+            if (
+                device.partition_access != self.device.partition_access
+                or capability.zone_partition_status
+                != self.capability.zone_partition_status
+                or capability.zones != self.capability.zones
+                or capability.partitions != self.capability.partitions
+            ):
+                # Refresh links on the next poll, not in a command transaction.
                 self._refresh_access_at = monotonic()
             self._set_scope(device, capability)
             self.async_update_listeners()
@@ -806,14 +1068,68 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             )
 
     @asynccontextmanager
-    async def _command(self, pin: str, partition: int) -> AsyncIterator[None]:
-        """Translate failures without logging provider messages or retrying a write."""
+    async def _command(
+        self,
+        pin: str,
+        partition: int,
+        *,
+        mode: Mode | None = None,
+        stay_id: int = 1,
+        zone: int | None = None,
+    ) -> AsyncIterator[Callable[[ControlTarget], bool]]:
+        """Reject local restrictions before I/O, then approve live SDK metadata."""
         async with self._transaction:
+            stay_one = mode == "stay" and type(stay_id) is int and stay_id == 1
+            if self.stay_only and not self.read_only and not stay_one:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="stay_only"
+                )
+            if (
+                self.arm_only
+                and not self.read_only
+                and mode not in ("stay", "away", "sleep")
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="arm_only"
+                )
+            self._check_command_entry()
+            # A cached denial can expire; the SDK checks current grants.
+            if self._control_blocked_reason(partition) not in (
+                None,
+                "partition_not_in_access_list",
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="rejected"
+                )
+            if mode == "stay" and (type(stay_id) is not int or stay_id < 1):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="invalid_profile"
+                )
+            if zone is not None and (type(zone) is not int or zone < 1):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="rejected"
+                )
             preparing = True
-            try:
-                await self._async_check_target(partition)
+
+            @callback
+            def approve(target: ControlTarget) -> bool:
+                """Use the same live capabilities as the SDK's command check."""
+                nonlocal preparing
+                self._check_target(partition, target)
+                if zone is not None:
+                    if not self.can_bypass(zone) or self.zone_status(zone) is None:
+                        return False
+                elif self.partition_status(partition) is None:
+                    return False
+                if mode == "stay" and not target.capability.supports_stay(stay_id):
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN, translation_key="invalid_profile"
+                    )
                 preparing = False
-                yield
+                return True
+
+            try:
+                yield approve
             except asyncio.CancelledError as err:
                 # A cancelled write may still have reached the panel.
                 self._record_cancellation(pin, err)
@@ -885,45 +1201,49 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="invalid_code"
             )
-        async with self._command(pin, number):
-            if not self.can_control(number) or self.partition_status(number) is None:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="rejected"
-                )
-            if mode == "stay" and (
-                type(stay_id) is not int
-                or not self.capability.stay_arm
-                or not 1 <= stay_id <= self.capability.stay_arms
-            ):
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="invalid_profile"
-                )
+        async with self._command(pin, number, mode=mode, stay_id=stay_id) as approve:
             status = await self.client.set_partition_mode(
-                self.device, pin, partition=number, mode=mode, stay_id=stay_id
+                self.device,
+                pin,
+                partition=number,
+                mode=mode,
+                stay_id=stay_id,
+                approve_target=approve,
+                allow_single_stay=self.capability.single_partition_only
+                and self.stay_only,
+                allow_single_arm=self.capability.single_partition_only
+                and self.arm_only
+                and not self.stay_only,
             )
             self._publish_partition(number, status)
 
     @callback
     def _publish_partition(self, number: int, status: PartitionStatus) -> None:
         """Update only the partition verified by this transaction."""
-        parts = list(self.data.partitions)
-        parts[number - 1] = status
-        self._publish_observation(replace(self.data, partitions=tuple(parts)))
+        if not self.automatic and (row := self.panel.partition(number)) is not None:
+            self._manual_alarms[number] = replace(row, status=status)
+        if (
+            self.data.scoped is None
+            and self.data.single_partition is not None
+            and number != self.partition
+        ):
+            # This independent manual read lives outside the primary snapshot.
+            self._extra_statuses = {**self._extra_statuses, number: status}
+            self.async_update_listeners()
+            return
+        self._publish_observation(self.data.with_partition(number, status))
 
     async def async_set_bypass(self, number: int, bypass: bool) -> None:
         """Always let the SDK start a new verified transaction for a zone."""
         pin = self.entry.data[CONF_PANEL_CODE]
-        async with self._command(pin, self.partition):
-            if not self.can_bypass(number) or self.zone_status(number) is None:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="rejected"
-                )
+        async with self._command(pin, self.partition, zone=number) as approve:
             status = await self.client.set_zone_bypass_verified(
                 self.device,
                 pin,
                 partition=self.partition,
                 zone=number,
                 bypass=bypass,
+                approve_target=approve,
             )
             zones = list(self.data.zones)
             zones[number - 1] = status

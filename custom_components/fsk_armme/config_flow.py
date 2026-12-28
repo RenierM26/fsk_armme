@@ -5,7 +5,14 @@ from dataclasses import dataclass
 from typing import Any
 
 import probatio
-from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary, valid_panel_code
+from pyfskelec import (
+    ArmMEAuthError,
+    ArmMERequestError,
+    DeviceCapability,
+    DeviceSummary,
+    PanelIdentityError,
+    valid_panel_code,
+)
 from pyfskelec.async_client import AsyncArmMEClient
 from pyfskelec.models import DeviceConfigNames
 from pyfskelec.mqtt import armme_mqtt_serial
@@ -30,18 +37,18 @@ from homeassistant.helpers.selector import (
 )
 
 from .api import (
-    PanelIdentityError,
     async_bind_serial,
     async_get_panel_metadata,
+    automatic_inventory,
     configured_partition,
     create_client,
-    eligible,
     matches_entry,
     partition_number,
     whole_number,
 )
 from .const import (
     COMMUNICATOR_INTERVAL,
+    CONF_AUTOMATIC,
     CONF_COM_INTERVAL,
     CONF_DEVICE_ID,
     CONF_DEVICE_NAME,
@@ -56,17 +63,20 @@ from .const import (
     CONF_PANEL_CODE,
     CONF_PARTITION,
     CONF_PENDING_ASSIGNMENT,
+    CONF_POLICY,
     CONF_READ_ONLY,
     CONF_SESSION_ENDED,
     CONF_SESSION_TIMEOUT,
     CONF_SESSION_UNCONFIRMED,
     CONF_SIM_SUFFIX,
+    CONF_STAY_ONLY,
     CONF_UPDATE_INTERVAL,
     CONF_WIFI,
     DEFAULT_PARTITION,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MIN_UPDATE_INTERVAL,
+    POLICIES,
     SESSION_TIMEOUT_30S,
     WIFI_MODES,
 )
@@ -83,10 +93,68 @@ _MAX_CHOICES = 256
 _NO_SESSION = object()
 
 
+class _ControlSelector(SelectSelector):
+    """Accept old boolean requests, but never expose a profile setting in the UI."""
+
+    def __call__(self, data: object) -> str:
+        if isinstance(data, bool):
+            return "restricted" if data else "legacy"
+        return str(super().__call__(data))
+
+
+class _ManualSchema(probatio.Schema):
+    """Keep legacy submissions valid without advertising a per-profile field."""
+
+    def __call__(self, data: Any, **kwargs: Any) -> Any:
+        if (
+            isinstance(data, dict)
+            and CONF_STAY_ONLY in data
+            and CONF_POLICY not in data
+        ):
+            data = data.copy()
+            data[CONF_POLICY] = data.pop(CONF_STAY_ONLY)
+        return super().__call__(data, **kwargs)
+
+
+def _policy_field(policy: str) -> probatio.Required:
+    if policy not in POLICIES and policy not in ("legacy", "restricted"):
+        policy = "monitor"
+    return probatio.Required(
+        CONF_POLICY, default="legacy" if policy == "restricted" else policy
+    )
+
+
+def _policy_selector(*, legacy: bool) -> SelectSelector:
+    options = list(POLICIES)
+    if legacy:
+        options.append("legacy")
+    config = SelectSelectorConfig(
+        options=options, mode=SelectSelectorMode.DROPDOWN, translation_key=CONF_POLICY
+    )
+    return _ControlSelector(config) if legacy else SelectSelector(config)
+
+
+def _policy_options(policy: str, read_only: bool, stay_only: bool) -> dict[str, Any]:
+    """Preserve old command ceilings unless the owner explicitly changes policy."""
+    return {
+        CONF_POLICY: "legacy" if policy == "restricted" else policy,
+        CONF_READ_ONLY: read_only or policy == "monitor",
+        CONF_STAY_ONLY: policy == "restricted" or (policy == "legacy" and stay_only),
+    }
+
+
 def _device_label(device: DeviceSummary) -> str:
     """Identify the destination without adding its serial to the entry title."""
     transport = "MQTT" if device.is_rest is False else "HTTPS"
-    return f"{device.name or 'ArmME'} ({transport} · ID {device.device_id})"
+    name = device.name or "ArmME"
+    if device.is_rest is True:
+        # Device list metadata only: never open each panel to identify it.
+        for model in (device.panel_type_name, device.device_type_name):
+            if isinstance(model, str) and model.strip().casefold() not in ("", "none"):
+                if model.strip().casefold() != name.strip().casefold():
+                    name = f"{name} · {model.strip()}"
+                break
+    return f"{name} ({transport} · ID {device.device_id})"
 
 
 def _partition_choices(count: int, names: Mapping[str, str]) -> list[SelectOptionDict]:
@@ -106,8 +174,18 @@ class _Targets:
     """A consistent set of names, capacity and access for one account lookup."""
 
     device: DeviceSummary
-    limit: int
+    capability: DeviceCapability
     names: DeviceConfigNames
+
+    @property
+    def limit(self) -> int:
+        """Return the current partition capacity, or zero if unknown."""
+        return self.capability.partitions
+
+    @property
+    def supports_automatic(self) -> bool:
+        """Use the same discovery requirements as the coordinator."""
+        return automatic_inventory(self.device, self.capability, self.names) is not None
 
     @property
     def choices(self) -> list[SelectOptionDict]:
@@ -126,7 +204,7 @@ async def _async_targets(
 ) -> _Targets:
     """Read the current account scope and limits without sending a panel code."""
     device = await client.get_device_by_id(device_id)
-    if device is None or not eligible(device):
+    if device is None or not device.https_eligible:
         raise PanelIdentityError("Panel no longer available")
     # A properties outage must never mask a known denial or capacity change.
     if initial_partition is not None and not device.has_partition_access(
@@ -140,12 +218,12 @@ async def _async_targets(
         and initial_partition > capability.partitions
     ):
         raise PanelIdentityError("Partition no longer available")
-    if capability.device_type_id != device.device_type_id:
+    if not capability.matches_device(device):
         raise ArmMERequestError("Unexpected device type")
     device, names = await async_get_panel_metadata(
         client, device, verify_id=True, numeric_fallback=initial_partition is not None
     )
-    return _Targets(device, capability.partitions, names)
+    return _Targets(device, capability, names)
 
 
 def _labels(choices: list[SelectOptionDict]) -> dict[int, str]:
@@ -183,6 +261,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     _limit = 0
     _choices: list[SelectOptionDict]
     _metadata_pending = False
+    _automatic = False
     _mqtt_data: Mapping[str, Any] | None = None
     _mqtt_options: Mapping[str, Any] | None = None
     _force_targets: dict[int, str]
@@ -209,7 +288,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._devices = {
             str(d.device_id): d
             for d in devices
-            if eligible(d)
+            if d.https_eligible
             or (
                 armme_mqtt_serial(d) is not None
                 and mqtt_device(devices, d.device_id, d.serial_no) is not None
@@ -223,6 +302,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         """Sign in and discover panels available to the account."""
         errors = {}
         if user_input is not None:
+            self._automatic = user_input.get(CONF_AUTOMATIC, False)
             self._username = user_input[CONF_USERNAME]
             password = user_input[CONF_PASSWORD]
             if error := await self._discover(self._username, password):
@@ -246,6 +326,11 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             {
                 probatio.Required(CONF_USERNAME, default=self._username): str,
                 probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
+                # Suggest discovery in the UI, without changing clients that
+                # submit the older credentials-only step.
+                probatio.Optional(
+                    CONF_AUTOMATIC, description={"suggested_value": True}
+                ): bool,
             }
         )
 
@@ -274,7 +359,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._metadata_pending = False
         try:
             cap = await self._client.get_device_capability(device.device_id)
-            if cap.device_type_id != device.device_type_id:
+            if not cap.matches_device(device):
                 self._metadata_pending = True
             elif cap.partitions > 0:
                 self._limit = cap.partitions
@@ -293,6 +378,10 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         except ArmMERequestError:
             self._metadata_pending = True
         self._choices = _partition_choices(self._limit, names)
+        if self._automatic:
+            self._choices = [
+                o for o in self._choices if device.has_partition_access(int(o["value"]))
+            ]
         return await self.async_step_device()
 
     async def async_step_mqtt_device(
@@ -356,9 +445,15 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         except ArmMERequestError:
             # Keep Core's existing retry path for a setup that began with
             # unavailable metadata. Never degrade a previously verified choice.
-            if self._metadata_pending and device.has_partition_access(target):
+            if (
+                not self._automatic
+                and self._metadata_pending
+                and device.has_partition_access(target)
+            ):
                 return None
             return "cannot_verify_partition"
+        if self._automatic and not fresh.supports_automatic:
+            return "automatic_unavailable"
         if (
             fresh.names.invalid_fields
             or fresh.device.device_type_id != device.device_type_id
@@ -366,11 +461,13 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         ):
             return "cannot_verify_partition"
         choices = fresh.choices
+        if self._automatic:
+            choices = [o for o in choices if fresh.permits(int(o["value"]))]
         changed = _labels(choices).get(target) != _labels(self._choices).get(target)
         if device.serial_no and device.serial_no != fresh.device.serial_no:
             # Never show another serial's labels or adopt its identity. Preserve
             # the original binding for Core's setup error if the choice is unchanged.
-            return "cannot_verify_partition" if changed else None
+            return "cannot_verify_partition" if changed or self._automatic else None
         self._devices[self._device_id] = fresh.device
         self._limit = fresh.limit
         self._choices = choices
@@ -398,12 +495,16 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         read_only = False
         can_force = self._force_targets.get(device.device_id) == device.serial_no
         mqtt_only = events = False
+        policy = "monitor" if self._automatic else "legacy"
         if user_input is not None:
+            # Only an explicit opt-out on the retry form switches to manual.
+            self._automatic = user_input.get(CONF_AUTOMATIC, self._automatic)
             mqtt_only = can_force and user_input.get(CONF_MQTT_ONLY) is True
             events = can_force and user_input.get(CONF_MQTT_EVENTS) is True
             code = user_input.get(CONF_PANEL_CODE)
             target = partition_number(user_input[CONF_PARTITION], self._limit)
-            read_only = user_input[CONF_READ_ONLY]
+            read_only = user_input.get(CONF_READ_ONLY, False)
+            policy = user_input[CONF_POLICY]
             if user_input[CONF_DEVICE_ID] != selected:
                 errors["base"] = "device_missing"
             elif target is None:
@@ -414,6 +515,8 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 partition = target
                 errors[CONF_PANEL_CODE] = "invalid_code"
             elif error := await self._async_validate_initial(device, target):
+                if error == "automatic_unavailable":
+                    partition = target
                 errors["base"] = error
             else:
                 partition = target
@@ -445,7 +548,8 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                     options={
                         CONF_PARTITION: partition,
                         CONF_UPDATE_INTERVAL: _DEFAULT_SECONDS,
-                        CONF_READ_ONLY: read_only,
+                        CONF_AUTOMATIC: self._automatic,
+                        **_policy_options(policy, read_only, False),
                         **({CONF_MQTT_EVENTS: True} if events else {}),
                         **(
                             {CONF_MQTT_ONLY: True, CONF_MQTT_PANEL: bool(code)}
@@ -457,7 +561,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="device",
-            data_schema=probatio.Schema(
+            data_schema=(probatio.Schema if self._automatic else _ManualSchema)(
                 {
                     probatio.Required(CONF_DEVICE_ID, default=selected): probatio.In(
                         {selected: _device_label(device)}
@@ -480,7 +584,19 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                     probatio.Required(
                         CONF_PARTITION, default=str(partition)
                     ): _partition_field(self._choices),
-                    probatio.Required(CONF_READ_ONLY, default=read_only): bool,
+                    **(
+                        {probatio.Required(CONF_AUTOMATIC, default=True): bool}
+                        if errors.get("base") == "automatic_unavailable"
+                        else {}
+                    ),
+                    **(
+                        {}
+                        if self._automatic
+                        else {
+                            probatio.Required(CONF_READ_ONLY, default=read_only): bool
+                        }
+                    ),
+                    _policy_field(policy): _policy_selector(legacy=not self._automatic),
                 }
             ),
             errors=errors,
@@ -569,7 +685,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             return error
         key = str(entry.data[CONF_DEVICE_ID])
         device = self._devices.get(key)
-        if device is None or not eligible(device):
+        if device is None or not device.https_eligible:
             return "device_missing"
         try:
             device, _ = await async_get_panel_metadata(self._client, device)
@@ -840,6 +956,12 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         com = entry.options.get(CONF_COM_INTERVAL, _DEFAULT_COM)
         wifi = entry.options.get(CONF_WIFI, "off")
         read_only = entry.options.get(CONF_READ_ONLY, False) is not False
+        stay_only = entry.options.get(CONF_STAY_ONLY, False) is True
+        automatic = entry.options.get(CONF_AUTOMATIC) is True
+        policy = entry.options.get(CONF_POLICY, "legacy")
+        legacy = policy == "legacy"
+        if automatic and read_only:
+            policy = "monitor"
         timeout = entry.options.get(CONF_SESSION_TIMEOUT, 0)
         saved_extra = entry.options.get(CONF_EXTRA_PARTITIONS, [])
         extra = saved_extra
@@ -863,6 +985,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             for o in choices
             if device and device.has_partition_access(int(o["value"]))
         }
+        if automatic:
+            choices = [o for o in choices if int(o["value"]) in accessible]
         errors = {}
         if user_input is not None:
             # Rediscovery can replace the coordinator without changing entry.options.
@@ -884,7 +1008,10 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             timeout = user_input[CONF_SESSION_TIMEOUT]
             if timeout != SESSION_TIMEOUT_30S:
                 timeout = whole_number(timeout)
-            read_only = user_input[CONF_READ_ONLY]
+            policy = user_input[CONF_POLICY]
+            read_only = user_input.get(
+                CONF_READ_ONLY, automatic and policy == "legacy" and read_only
+            )
             if target is None:
                 errors[CONF_PARTITION] = "invalid_partition"
             elif (
@@ -898,8 +1025,12 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 errors[CONF_COM_INTERVAL] = "invalid_communicator_interval"
             elif timeout != 0 and not timeout_seconds(timeout):
                 errors[CONF_SESSION_TIMEOUT] = "invalid_session_timeout"
-            elif target != current or any(
-                n != target and n not in saved_extra for n in extra
+            elif (
+                # Enabling discovery expands the scope even if the primary
+                # stays put. Keep unrelated policy changes available offline.
+                (user_input[CONF_AUTOMATIC] and not automatic)
+                or target != current
+                or any(n != target and n not in saved_extra for n in extra)
             ):
                 data = entry.data
                 fresh = await self._async_fresh_targets(data)
@@ -929,10 +1060,12 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     async_bind_serial(self.hass, entry, fresh.device)
                     if fresh.names.invalid_fields:
                         fresh = None
-                if (
-                    fresh is None
-                    or not fresh.limit
-                    or not all(fresh.permits(n) for n in selected_ids | {target})
+                if fresh is None:
+                    errors["base"] = "cannot_verify_partition"
+                elif user_input[CONF_AUTOMATIC] and not fresh.supports_automatic:
+                    errors["base"] = "automatic_unavailable"
+                elif not fresh.limit or not all(
+                    fresh.permits(n) for n in selected_ids | {target}
                 ):
                     errors["base"] = "cannot_verify_partition"
                 elif self._selection_changed(selected_ids, fresh.choices):
@@ -943,6 +1076,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                         for o in choices
                         if fresh.permits(int(o["value"]))
                     }
+                    if automatic:
+                        choices = [o for o in choices if int(o["value"]) in accessible]
                     self._refreshed = (names, fresh)
                 if coordinator and (
                     fresh is None
@@ -961,7 +1096,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     CONF_COM_INTERVAL: cache,
                     CONF_WIFI: wifi,
                     CONF_SESSION_TIMEOUT: timeout,
-                    CONF_READ_ONLY: read_only,
+                    CONF_AUTOMATIC: user_input[CONF_AUTOMATIC],
+                    **_policy_options(policy, read_only, stay_only),
                     CONF_EXTRA_PARTITIONS: [n for n in extra if n != target],
                 }
                 updated_options.pop(CONF_MQTT_EVENTS, None)
@@ -1004,7 +1140,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     translation_key=CONF_WIFI,
                 )
             ),
-            probatio.Required(CONF_READ_ONLY, default=read_only): bool,
+            probatio.Required(CONF_AUTOMATIC, default=automatic): bool,
+            _policy_field(policy): _policy_selector(legacy=legacy),
             probatio.Required(
                 CONF_SESSION_TIMEOUT, default=str(timeout or 0)
             ): SelectSelector(
@@ -1031,7 +1168,9 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 )
             ] = bool
             fields[probatio.Required(CONF_MQTT_ONLY, default=False)] = bool
-        if accessible:
+        if not automatic:
+            fields[probatio.Required(CONF_READ_ONLY, default=read_only)] = bool
+        if accessible and not automatic:
             extras = [o for o in choices if int(o["value"]) in accessible]
             selected = [o["value"] for o in extras if int(o["value"]) in extra]
             fields[probatio.Optional(CONF_EXTRA_PARTITIONS, default=selected)] = (
@@ -1046,6 +1185,6 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         return self.async_show_form(
             step_id="init",
             description_placeholders={"current": str(current) if current else "—"},
-            data_schema=probatio.Schema(fields),
+            data_schema=(probatio.Schema if automatic else _ManualSchema)(fields),
             errors=errors,
         )

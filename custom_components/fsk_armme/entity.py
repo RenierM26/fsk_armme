@@ -13,6 +13,12 @@ from .coordinator import ArmmeDataUpdateCoordinator
 from .mqtt import MqttCoordinator
 
 
+def panel_key(coordinator: ArmmeDataUpdateCoordinator | MqttCoordinator) -> str:
+    """Use the same registry namespace across platforms and upgrades."""
+    device = coordinator.device
+    return coordinator.entry.unique_id or device.serial_no or str(device.device_id)
+
+
 @callback
 def async_track_firmware(
     coordinator: ArmmeDataUpdateCoordinator | MqttCoordinator,
@@ -20,11 +26,7 @@ def async_track_firmware(
     """Keep the shared device in sync without reloading or polling for firmware."""
     entry = coordinator.entry
     registry = dr.async_get(coordinator.hass)
-    serial = (
-        entry.unique_id
-        or coordinator.device.serial_no
-        or str(coordinator.device.device_id)
-    )
+    serial = panel_key(coordinator)
     observed: str | None = None
 
     @callback
@@ -82,9 +84,7 @@ class ArmmeBaseEntity[CoordinatorT: ArmmeDataUpdateCoordinator | MqttCoordinator
         """Associate the entity with its panel and stable identifier."""
         super().__init__(coordinator)
         device = coordinator.device
-        serial = (
-            coordinator.entry.unique_id or device.serial_no or str(device.device_id)
-        )
+        serial = panel_key(coordinator)
         self._attr_unique_id = f"{serial}-{suffix}"
         self._attr_device_info = dr.DeviceInfo(
             identifiers={(DOMAIN, serial)},
