@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On HTTPS panels without zone assignment support, automatic discovery uses
+  the primary zone list instead of repeating activity and diagnostic sensors
+  for every partition. Explicit manual feeds and bypass targets are unchanged.
+  [Review old automatic copies](README.md#monitoring-options) before updating:
+  they stop reporting but are not deleted or reassigned.
 - Add automatic HTTPS discovery for [#19](https://github.com/RenierM26/fsk_armme/issues/19)
   using [pyfskelec 0.3.10](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.10).
   Discover assigned partitions, zone membership and named Stay profiles in

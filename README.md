@@ -174,6 +174,13 @@ manual monitoring again. There is no change to MQTT.
 discovery and permission checks, not on every poll. It never infers identity
 from matching values or names.
 
+- **No assignment support** (`zone_partition_status: false`): automatic
+  discovery uses the selected **primary** for zone activity and diagnostics.
+  It does not copy that list onto every alarm or assume the zones belong to
+  every partition. All granted alarms and Stay profiles remain separate.
+  Extra zone feeds explicitly saved in manual mode retain their own readings.
+  If a panel has different zone lists but cannot report assignments, select
+  the additional feeds in manual mode. Bypass always targets the primary.
 - An explicit exclusion suppresses the partition's zone sensors and, on the
   primary, its bypass switch. Old excluded entities become unavailable rather
   than being deleted. Review automations using them.
@@ -182,12 +189,23 @@ from matching values or names.
   `partitions` attribute lists the confirmed links. Existing registered
   secondary sensors keep their IDs and still read their own partition.
   Per-partition flags and bypass targets never move to another partition.
-- Where identity isn't established, readings remain scoped. With partial
-  account access and advertised membership support, missing links withhold
-  those zones in automatic mode. With full access, unknown links don't hide
+- **Advertised but incomplete assignments:** readings remain scoped. With
+  partial account access, automatic discovery withholds zones with missing
+  links. With full access, unknown links don't hide
   scoped readings, but they cannot authorize a bypass. Manual mode retains
   separate readings when membership is unknown. An assigned but unreported
   zone is unavailable, not inactive.
+
+**If you tested an earlier automatic discovery build:** Check automations,
+scripts, dashboards and helpers that use partition-prefixed zone sensors
+before updating. Keep the entry and primary unchanged. After updating the
+component and restarting Home Assistant, wait for a successful poll. Old
+automatic copies on panels without assignment support are no longer provided,
+not renamed or deleted. Under **Settings → Devices & services → Entities**,
+filter by **FSK ArmME (MiFalcon)** and **Not provided**. Review the affected
+panel, back up your configuration and remove only unused secondary zone
+sensors. Do not delete all unavailable entities. Device diagnostics count retained
+registry entries in `total` and show restored placeholders under `not_loaded`.
 
 Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**:
 
