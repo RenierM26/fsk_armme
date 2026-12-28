@@ -46,7 +46,7 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
 
     def discover() -> Iterator[tuple[str, Callable[[], ArmmeEntity]]]:
-        numbers = set(range(1, len(coordinator.data.partitions) + 1))
+        numbers = set(coordinator.partition_statuses)
         numbers.add(coordinator.partition)
         for number in sorted(numbers):
             yield str(number), partial(ArmmeAlarmControlPanel, coordinator, number)

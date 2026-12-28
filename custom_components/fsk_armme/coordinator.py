@@ -142,6 +142,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self._refresh_access_at: float | None = None
         self.extra_partitions: tuple[int, ...] = ()
         self.extra_zones: dict[int, tuple[ZoneStatus, ...]] = {}
+        self._extra_statuses: dict[int, PartitionStatus] = {}
         # Extend the SDK transaction boundary through state publication and unload.
         self._transaction = asyncio.Lock()
         self._closing = False
@@ -151,6 +152,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 bool,
                 MonitoringSnapshot | None,
                 dict[int, tuple[ZoneStatus, ...]],
+                dict[int, PartitionStatus],
                 int | None,
             ]
             | None
@@ -179,6 +181,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             self.last_update_success,
             self.data,
             self.extra_zones,
+            self._extra_statuses,
             self.wifi.signal_bars,
         )
         if current == self._last_published:
@@ -301,13 +304,18 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             for number, zones in self.extra_zones.items()
             if number in self.extra_partitions
         }
+        self._extra_statuses = {
+            number: row
+            for number, row in self._extra_statuses.items()
+            if number in self.extra_partitions
+        }
 
     def _schedule_access_recheck(self, snapshot: MonitoringSnapshot) -> None:
         """Recheck monitored extras periodically and denied targets sooner."""
         targets = (
             self.partition,
             *self._entry_options.get(CONF_EXTRA_PARTITIONS, ()),
-            *range(1, len(snapshot.partitions) + 1),
+            *snapshot.partition_statuses,
         )
         if any(
             type(n) is int
@@ -384,12 +392,16 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             or self.wifi.mode == "off"
         ):
             primary = await self.client.read_snapshot(
-                self.device, pin, partition=self.partition
+                self.device, pin, partition=self.partition, capability=self.capability
             )
         else:
             requested = self.wifi.due()
             primary = await self.client.read_snapshot(
-                self.device, pin, partition=self.partition, wifi=requested
+                self.device,
+                pin,
+                partition=self.partition,
+                capability=self.capability,
+                wifi=requested,
             )
             primary = self.wifi.apply(primary, requested)
         if self._recovering and not primary.partition_available:
@@ -432,6 +444,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             pin = self.entry.data[CONF_PANEL_CODE]
             try:
                 extra: dict[int, tuple[ZoneStatus, ...]] = {}
+                statuses: dict[int, PartitionStatus] = {}
                 refreshed_at: datetime | None = None
                 # Probe the primary once. Extras resume on the next normal poll.
                 for number in () if self._recovering else self.extra_partitions:
@@ -439,7 +452,10 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                     # retry it. An uncertain session or refused PIN stops the batch.
                     try:
                         observed = await self.client.read_snapshot(
-                            self.device, pin, partition=number
+                            self.device,
+                            pin,
+                            partition=number,
+                            capability=self.capability,
                         )
                     except (
                         PanelSessionError,
@@ -459,6 +475,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                             refreshed_at = dt_util.utcnow()
                         if observed.partition_available:
                             extra[number] = observed.zones
+                            if observed.single_partition is not None:
+                                statuses[number] = observed.single_partition
                     if (
                         self._closing
                         or self.entry.state
@@ -475,13 +493,16 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                         if self.extra_partitions != targets:
                             # Do not combine rows from different access scopes.
                             raise UpdateFailed("Monitored partitions changed")
-                # Read primary last so controls use the latest full panel report.
+                # The primary report supersedes earlier rows on bulk panels.
                 primary = await self._read_primary(pin)
                 # The SDK caches ComStatus per device. An extra read may have
                 # refreshed the value just reused by the primary in this batch.
                 if primary.communicator_cached and refreshed_at is not None:
                     self.poll_health.last_communicator = refreshed_at
                 self.extra_zones = extra
+                self._extra_statuses = (
+                    statuses if primary.single_partition is not None else {}
+                )
                 self._schedule_access_recheck(primary)
                 self._check_entity_labels()
             except asyncio.CancelledError as err:
@@ -567,8 +588,17 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             self._closing = True
             self.hass.config_entries.async_schedule_reload(self.entry.entry_id)
 
+    @property
+    def partition_statuses(self) -> dict[int, PartitionStatus]:
+        """Discover only the partitions observed during the current polling batch."""
+        return self._extra_statuses | self.data.partition_statuses
+
     def partition_status(self, number: int) -> PartitionStatus | None:
         """Never substitute the first partition for a missing row."""
+        if self.data.single_partition is not None:
+            if number == self.partition:
+                return self.data.single_partition
+            return self._extra_statuses.get(number)
         return (
             self.data.partitions[number - 1]
             if 1 <= number <= len(self.data.partitions)
@@ -605,6 +635,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Use the SDK's account scope without disclosing assignments or roles."""
         if self.read_only:
             return "read_only"
+        # A targeted observation is not a full report for verified commands.
+        # Check both sides of a capability change until the next fresh poll.
+        if (
+            self.capability.partition_status
+            and not self.capability.partition_all_status
+        ) or (self.data is not None and self.data.single_partition is not None):
+            return "single_partition_monitoring"
         return control_blocked_reason(self.device, self.capability, partition)
 
     @property

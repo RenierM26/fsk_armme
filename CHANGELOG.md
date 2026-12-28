@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Use the [SDK single-partition reader](https://github.com/RenierM26/pyfskelec/pull/42)
+  on HTTPS panels without bulk status that advertise individual status
+  ([#19](https://github.com/RenierM26/fsk_armme/issues/19)). Monitor the
+  configured primary and accessible extras by their actual numbers. This
+  adds no controls or extra sessions. The diagnostic download includes the
+  advertised status flags and the last successful read route.
+
 - Add [monitoring health](README.md#monitoring-health) for both transports,
   optional panel details, communicator AC failure and separate outcomes for
   Wi-Fi status, IP and signal checks. Poll duration and last successful poll

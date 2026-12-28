@@ -7,8 +7,9 @@ handles the cloud protocol and command verification.
 ## Local checks
 
 From the repository root, use Python 3.14 in a fresh virtual environment.
-This branch pins a checksum-verified [SDK preview](https://github.com/RenierM26/pyfskelec/pull/41)
-for panel health, Wi-Fi outcomes and MQTT shutdown handling. Use a fresh environment: the preview still has
+This branch pins a checksum-verified [SDK preview](https://github.com/RenierM26/pyfskelec/pull/42)
+for single-partition status, panel health, Wi-Fi outcomes and MQTT shutdown
+handling. Use a fresh environment: the preview still has
 the version number of the preceding PyPI release. Tests run the integration
 and the installed SDK against the **loopback simulator** in
 [`tests/conftest.py`](tests/conftest.py). No cloud login, real panel or

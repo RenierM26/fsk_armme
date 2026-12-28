@@ -120,7 +120,7 @@ async def async_setup_entry(
         for key, read in _HEALTH_FLAGS.items():
             if read(coordinator.data) is not None:
                 yield key, partial(ArmmeRadioSensor, coordinator, key)
-        for number, row in enumerate(coordinator.data.partitions, 1):
+        for number, row in coordinator.partition_statuses.items():
             for field in (*_PARTITION_FAULTS, *_ALARM_CAUSES):
                 if getattr(row, field) is not None:
                     suffix = f"partition-{number}-" + field.replace("_", "-")

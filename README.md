@@ -65,8 +65,9 @@ Choose **one** installation method:
   Don't mix files from different versions.
 
 Home Assistant installs the SDK automatically. This development branch
-pins a [pyfskelec preview](https://github.com/RenierM26/pyfskelec/pull/41)
-for panel health, Wi-Fi results and reliable MQTT disconnect reporting. Release 0.4.0 uses SDK 0.3.6.
+pins a [pyfskelec preview](https://github.com/RenierM26/pyfskelec/pull/42)
+for single-partition reads, panel health, Wi-Fi results and reliable MQTT
+disconnect reporting. Release 0.4.0 uses SDK 0.3.6.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
@@ -139,6 +140,17 @@ is unknown, enter a positive whole number. Setup checks your selection
 against the account, reported limit and current labels before the first
 session. If a selected name changed, review the new name and number and
 select the partition again. Missing labels fall back to numbers.
+
+**Panels that report one partition at a time:** If the panel advertises
+`PartitionStatus` but not `PartitionAllStatus` (as reported for a
+[DSC Neo via Falcon](https://github.com/RenierM26/fsk_armme/issues/19)),
+ArmME reads only the primary and any accessible additional partitions you
+select. Each uses its existing session for alarm status and zones. Selecting
+partition 7 does not create partitions 1–6. These panels are **monitoring
+only**, even if Read-only mode is off. There is no second attempt using a
+different route after a failed read. The diagnostic download shows the two
+capability flags and `poll_health.last_partition_read` (`single` or `bulk`)
+without the panel code or request path.
 
 Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**:
 
@@ -233,8 +245,9 @@ gate is inactive, but its bypass switch is on.
   `active_stay_profiles` attribute identifies active profiles. Exit delay
   appears as Arming. Conflicting or incomplete mode reports and failed arming
   show Unknown, not Disarmed. A missing partition is Unavailable.
-- **Zones** — an activity sensor and a bypass switch for each reported
-  zone of the selected partition. Missing rows are unavailable, not inactive.
+- **Zones** — an activity sensor for each reported zone of the selected
+  partition, plus a bypass switch when control is supported and permitted.
+  Missing rows are unavailable, not inactive.
   A zone ID that contradicts its position invalidates the poll rather than
   attributing its readings to another zone.
 - **Diagnostics** — partition AC failure plus battery failure, arming failure,

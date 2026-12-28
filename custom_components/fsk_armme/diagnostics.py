@@ -91,6 +91,9 @@ async def async_get_config_entry_diagnostics(
         "last_update_success": coordinator.last_update_success,
         "connection_status": coordinator.connection_status,
         "poll_health": {
+            "last_partition_read": "single"
+            if snapshot.single_partition is not None
+            else "bulk",
             "last_success": _time(health.last_success),
             "last_duration_ms": health.last_duration_ms,
             "consecutive_failures": health.consecutive_failures,
@@ -138,6 +141,8 @@ async def async_get_config_entry_diagnostics(
             "communicator_outputs": capability.com_outputs,
             "panel_outputs": capability.panel_outputs,
             "partitions": capability.partitions,
+            "partition_status": capability.partition_status,
+            "partition_all_status": capability.partition_all_status,
             "zones": capability.zones,
             "stay_profiles": capability.stay_arms,
             "away": capability.away_arm,
