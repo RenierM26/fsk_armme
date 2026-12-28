@@ -15,10 +15,10 @@
   sensors are disabled by default. No additional requests.
 - Expand diagnostic downloads with local timing, software versions, recovery
   and cache information without credentials, device identifiers, addresses,
-  Wi-Fi network names or alarm activity. Test with the [pyfskelec health
-  preview](https://github.com/RenierM26/pyfskelec/pull/41).
-- Test with the [pyfskelec MQTT fix](https://github.com/RenierM26/pyfskelec/pull/40)
-  so a disconnect during reload cannot silently cause another PIN submission.
+  Wi-Fi network names or alarm activity.
+- Update to [pyfskelec 0.3.8](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.8)
+  for individual partition reads, panel diagnostics and the MQTT disconnect
+  fix that prevents an automatic PIN retry during reload.
 - Add [read-only cloud MQTT monitoring](README.md#armme-mqtt) for explicitly
   non-REST devices. The default requires no panel code. Opt in to panel
   monitoring for partition states and panel-wide zone activity. A failed

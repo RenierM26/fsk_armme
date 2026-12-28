@@ -64,10 +64,9 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs the SDK automatically. This development branch
-pins a [pyfskelec preview](https://github.com/RenierM26/pyfskelec/pull/42)
-for single-partition reads, panel health, Wi-Fi results and reliable MQTT
-disconnect reporting. Release 0.4.0 uses SDK 0.3.6.
+Home Assistant installs [pyfskelec 0.3.8](https://pypi.org/project/pyfskelec/0.3.8/)
+automatically for single-partition reads, panel health, Wi-Fi results and
+MQTT disconnect reporting. ArmME 0.4.0 uses SDK 0.3.6.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
