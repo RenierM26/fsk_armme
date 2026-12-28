@@ -25,6 +25,11 @@ async def async_setup_entry(
 
     def discover() -> Iterator[tuple[str, Callable[[], ArmmeEntity]]]:
         for number in range(1, len(coordinator.data.zones) + 1):
+            if coordinator.automatic and (
+                not coordinator.can_bypass(number)
+                or coordinator.zone_status(number) is None
+            ):
+                continue
             if coordinator.zone_membership(number) is not False:
                 yield str(number), partial(ArmmeZoneBypassSwitch, coordinator, number)
 

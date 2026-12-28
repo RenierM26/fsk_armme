@@ -15,7 +15,10 @@ CONF_PARTITION = "partition"
 CONF_PENDING_ASSIGNMENT = "pending_assignment"
 CONF_EXTRA_PARTITIONS = "extra_partitions"
 CONF_READ_ONLY = "read_only"
-CONF_STAY_ONLY = "stay_only"
+CONF_STAY_ONLY = "stay_only"  # compatibility with existing entries
+CONF_AUTOMATIC = "automatic_discovery"
+CONF_POLICY = "control_policy"
+POLICIES = ("monitor", "arm_only", "full")
 CONF_COM_INTERVAL = "communicator_interval"
 CONF_WIFI = "wifi_diagnostics"
 CONF_MQTT = "armme_mqtt"
@@ -35,6 +38,7 @@ COMMUNICATOR_INTERVAL = timedelta(minutes=5)
 
 PLATFORMS: list[Platform] = [
     Platform.ALARM_CONTROL_PANEL,
+    Platform.BUTTON,
     Platform.BINARY_SENSOR,
     Platform.SENSOR,
     Platform.SWITCH,

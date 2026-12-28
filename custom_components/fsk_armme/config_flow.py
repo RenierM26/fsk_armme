@@ -42,6 +42,7 @@ from .api import (
 )
 from .const import (
     COMMUNICATOR_INTERVAL,
+    CONF_AUTOMATIC,
     CONF_COM_INTERVAL,
     CONF_DEVICE_ID,
     CONF_DEVICE_NAME,
@@ -53,6 +54,7 @@ from .const import (
     CONF_PANEL_CODE,
     CONF_PARTITION,
     CONF_PENDING_ASSIGNMENT,
+    CONF_POLICY,
     CONF_READ_ONLY,
     CONF_SESSION_ENDED,
     CONF_SESSION_TIMEOUT,
@@ -65,6 +67,7 @@ from .const import (
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MIN_UPDATE_INTERVAL,
+    POLICIES,
     SESSION_TIMEOUT_30S,
     WIFI_MODES,
 )
@@ -79,6 +82,56 @@ _DEFAULT_COM = int(COMMUNICATOR_INTERVAL.total_seconds())
 _MAX_CHOICES = 256
 # Even an empty or malformed stored marker requires explicit confirmation.
 _NO_SESSION = object()
+
+
+class _ControlSelector(SelectSelector):
+    """Accept old boolean requests, but never expose a profile setting in the UI."""
+
+    def __call__(self, data: object) -> str:
+        if isinstance(data, bool):
+            return "restricted" if data else "legacy"
+        return str(super().__call__(data))
+
+
+class _ManualSchema(probatio.Schema):
+    """Keep legacy submissions valid without advertising a per-profile field."""
+
+    def __call__(self, data: Any, **kwargs: Any) -> Any:
+        if (
+            isinstance(data, dict)
+            and CONF_STAY_ONLY in data
+            and CONF_POLICY not in data
+        ):
+            data = data.copy()
+            data[CONF_POLICY] = data.pop(CONF_STAY_ONLY)
+        return super().__call__(data, **kwargs)
+
+
+def _policy_field(policy: str) -> probatio.Required:
+    if policy not in POLICIES and policy not in ("legacy", "restricted"):
+        policy = "monitor"
+    return probatio.Required(
+        CONF_POLICY, default="legacy" if policy == "restricted" else policy
+    )
+
+
+def _policy_selector(*, legacy: bool) -> SelectSelector:
+    options = list(POLICIES)
+    if legacy:
+        options.append("legacy")
+    config = SelectSelectorConfig(
+        options=options, mode=SelectSelectorMode.DROPDOWN, translation_key=CONF_POLICY
+    )
+    return _ControlSelector(config) if legacy else SelectSelector(config)
+
+
+def _policy_options(policy: str, read_only: bool, stay_only: bool) -> dict[str, Any]:
+    """Preserve old command ceilings unless the owner explicitly changes policy."""
+    return {
+        CONF_POLICY: "legacy" if policy == "restricted" else policy,
+        CONF_READ_ONLY: read_only or policy == "monitor",
+        CONF_STAY_ONLY: policy == "restricted" or (policy == "legacy" and stay_only),
+    }
 
 
 def _device_label(device: DeviceSummary) -> str:
@@ -189,6 +242,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     _limit = 0
     _choices: list[SelectOptionDict]
     _metadata_pending = False
+    _automatic = False
     _mqtt_data: Mapping[str, Any] | None = None
 
     async def _discover(self, username: str, password: str) -> str | None:
@@ -219,6 +273,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         """Sign in and discover panels available to the account."""
         errors = {}
         if user_input is not None:
+            self._automatic = user_input.get(CONF_AUTOMATIC, False)
             self._username = user_input[CONF_USERNAME]
             password = user_input[CONF_PASSWORD]
             if error := await self._discover(self._username, password):
@@ -242,6 +297,11 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             {
                 probatio.Required(CONF_USERNAME, default=self._username): str,
                 probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
+                # Suggest discovery in the UI, without changing clients that
+                # submit the older credentials-only step.
+                probatio.Optional(
+                    CONF_AUTOMATIC, description={"suggested_value": True}
+                ): bool,
             }
         )
 
@@ -289,6 +349,10 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         except ArmMERequestError:
             self._metadata_pending = True
         self._choices = _partition_choices(self._limit, names)
+        if self._automatic:
+            self._choices = [
+                o for o in self._choices if device.has_partition_access(int(o["value"]))
+            ]
         return await self.async_step_device()
 
     async def async_step_mqtt_device(
@@ -362,6 +426,8 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         ):
             return "cannot_verify_partition"
         choices = fresh.choices
+        if self._automatic:
+            choices = [o for o in choices if fresh.permits(int(o["value"]))]
         changed = _labels(choices).get(target) != _labels(self._choices).get(target)
         if device.serial_no and device.serial_no != fresh.device.serial_no:
             # Never show another serial's labels or adopt its identity. Preserve
@@ -392,11 +458,11 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             DEFAULT_PARTITION,
         )
         read_only = False
-        stay_only = False
+        policy = "monitor" if self._automatic else "legacy"
         if user_input is not None:
             target = partition_number(user_input[CONF_PARTITION], self._limit)
-            read_only = user_input[CONF_READ_ONLY]
-            stay_only = user_input[CONF_STAY_ONLY]
+            read_only = user_input.get(CONF_READ_ONLY, False)
+            policy = user_input[CONF_POLICY]
             if user_input[CONF_DEVICE_ID] != selected:
                 errors["base"] = "device_missing"
             elif target is None:
@@ -436,14 +502,14 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                     options={
                         CONF_PARTITION: partition,
                         CONF_UPDATE_INTERVAL: _DEFAULT_SECONDS,
-                        CONF_READ_ONLY: read_only,
-                        CONF_STAY_ONLY: stay_only,
+                        CONF_AUTOMATIC: self._automatic,
+                        **_policy_options(policy, read_only, False),
                     },
                 )
 
         return self.async_show_form(
             step_id="device",
-            data_schema=probatio.Schema(
+            data_schema=(probatio.Schema if self._automatic else _ManualSchema)(
                 {
                     probatio.Required(CONF_DEVICE_ID, default=selected): probatio.In(
                         {selected: _device_label(device)}
@@ -452,8 +518,14 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                     probatio.Required(
                         CONF_PARTITION, default=str(partition)
                     ): _partition_field(self._choices),
-                    probatio.Required(CONF_READ_ONLY, default=read_only): bool,
-                    probatio.Required(CONF_STAY_ONLY, default=stay_only): bool,
+                    **(
+                        {}
+                        if self._automatic
+                        else {
+                            probatio.Required(CONF_READ_ONLY, default=read_only): bool
+                        }
+                    ),
+                    _policy_field(policy): _policy_selector(legacy=not self._automatic),
                 }
             ),
             errors=errors,
@@ -719,6 +791,11 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         wifi = entry.options.get(CONF_WIFI, "off")
         read_only = entry.options.get(CONF_READ_ONLY, False) is not False
         stay_only = entry.options.get(CONF_STAY_ONLY, False) is True
+        automatic = entry.options.get(CONF_AUTOMATIC) is True
+        policy = entry.options.get(CONF_POLICY, "legacy")
+        legacy = policy == "legacy"
+        if automatic and read_only:
+            policy = "monitor"
         timeout = entry.options.get(CONF_SESSION_TIMEOUT, 0)
         saved_extra = entry.options.get(CONF_EXTRA_PARTITIONS, [])
         extra = saved_extra
@@ -742,6 +819,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             for o in choices
             if device and device.has_partition_access(int(o["value"]))
         }
+        if automatic:
+            choices = [o for o in choices if int(o["value"]) in accessible]
         errors = {}
         if user_input is not None:
             # Rediscovery can replace the coordinator without changing entry.options.
@@ -763,8 +842,10 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             timeout = user_input[CONF_SESSION_TIMEOUT]
             if timeout != SESSION_TIMEOUT_30S:
                 timeout = whole_number(timeout)
-            read_only = user_input[CONF_READ_ONLY]
-            stay_only = user_input[CONF_STAY_ONLY]
+            policy = user_input[CONF_POLICY]
+            read_only = user_input.get(
+                CONF_READ_ONLY, automatic and policy == "legacy" and read_only
+            )
             if target is None:
                 errors[CONF_PARTITION] = "invalid_partition"
             elif (
@@ -823,6 +904,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                         for o in choices
                         if fresh.permits(int(o["value"]))
                     }
+                    if automatic:
+                        choices = [o for o in choices if int(o["value"]) in accessible]
                     self._refreshed = (names, fresh)
                 if coordinator and (
                     fresh is None
@@ -843,8 +926,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                         CONF_COM_INTERVAL: cache,
                         CONF_WIFI: wifi,
                         CONF_SESSION_TIMEOUT: timeout,
-                        CONF_READ_ONLY: read_only,
-                        CONF_STAY_ONLY: stay_only,
+                        CONF_AUTOMATIC: user_input[CONF_AUTOMATIC],
+                        **_policy_options(policy, read_only, stay_only),
                         CONF_EXTRA_PARTITIONS: [n for n in extra if n != target],
                     },
                 )
@@ -875,8 +958,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     translation_key=CONF_WIFI,
                 )
             ),
-            probatio.Required(CONF_READ_ONLY, default=read_only): bool,
-            probatio.Required(CONF_STAY_ONLY, default=stay_only): bool,
+            probatio.Required(CONF_AUTOMATIC, default=automatic): bool,
+            _policy_field(policy): _policy_selector(legacy=legacy),
             probatio.Required(
                 CONF_SESSION_TIMEOUT, default=str(timeout or 0)
             ): SelectSelector(
@@ -888,7 +971,9 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 )
             ),
         }
-        if accessible:
+        if not automatic:
+            fields[probatio.Required(CONF_READ_ONLY, default=read_only)] = bool
+        if accessible and not automatic:
             extras = [o for o in choices if int(o["value"]) in accessible]
             selected = [o["value"] for o in extras if int(o["value"]) in extra]
             fields[probatio.Optional(CONF_EXTRA_PARTITIONS, default=selected)] = (
@@ -903,6 +988,6 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         return self.async_show_form(
             step_id="init",
             description_placeholders={"current": str(current) if current else "—"},
-            data_schema=probatio.Schema(fields),
+            data_schema=(probatio.Schema if automatic else _ManualSchema)(fields),
             errors=errors,
         )

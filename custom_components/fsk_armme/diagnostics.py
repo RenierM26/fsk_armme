@@ -48,7 +48,10 @@ def _assignment_counts(coordinator: ArmmeDataUpdateCoordinator) -> dict[str, int
         coordinator.partition: coordinator.data.zones,
         **coordinator.extra_zones,
     }.items():
-        if coordinator.partition_status(target) is None:
+        if (
+            not coordinator.visible_partition(target)
+            or coordinator.partition_status(target) is None
+        ):
             continue
         if target in coordinator.zone_assignments:
             counts["checked"] += 1
@@ -161,13 +164,20 @@ async def async_get_config_entry_diagnostics(
                 coordinator.partition
             ),
             "primary_reporting": coordinator.last_update_success
-            and snapshot.partition_available,
-            "extras_configured": len(entry.options.get(CONF_EXTRA_PARTITIONS, ())),
+            and coordinator.visible_partition(coordinator.partition)
+            and coordinator.partition_status(coordinator.partition) is not None,
+            "extras_configured": len(coordinator.extra_partitions)
+            if coordinator.automatic
+            else len(entry.options.get(CONF_EXTRA_PARTITIONS, ())),
             "extras_eligible": len(coordinator.extra_partitions),
             # A later bulk report may omit an extra whose zone read succeeded.
             "extras_reporting": sum(
                 coordinator.partition_status(number) is not None
-                for number in coordinator.extra_zones
+                for number in (
+                    coordinator.extra_partitions
+                    if coordinator.automatic
+                    else coordinator.extra_zones
+                )
             )
             if coordinator.last_update_success
             else 0,
@@ -196,11 +206,21 @@ async def async_get_config_entry_diagnostics(
         "communicator_seconds": coordinator.communicator_seconds,
         "read_only": coordinator.read_only,
         "stay_only": coordinator.stay_only,
+        "automatic_discovery": coordinator.automatic,
+        "control_policy": "monitor" if coordinator.read_only else coordinator.policy,
+        "discovered_partitions": len(coordinator.inventory.partitions)
+        if coordinator.inventory
+        else None,
+        "discovered_profiles": len(coordinator.inventory.profiles)
+        if coordinator.inventory
+        else None,
         "zone_assignments": _assignment_counts(coordinator),
         "extra_partition_count": len(coordinator.extra_partitions),
         "bypass": {
             "blocked_reason": coordinator.bypass_blocked_reason,
-            "reported_zones": len(coordinator.data.zones),
+            "reported_zones": len(coordinator.data.zones)
+            if coordinator.visible_partition(coordinator.partition)
+            else 0,
             "controllable_zones": sum(
                 coordinator.can_bypass(number)
                 for number in range(1, len(snapshot.zones) + 1)

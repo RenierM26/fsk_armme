@@ -7,21 +7,25 @@
         "description": "Sign in with your ArmME account.",
         "data": {
           "username": "Email address",
-          "password": "Password"
+          "password": "Password",
+          "automatic_discovery": "Discover all assigned HTTPS partitions"
+        },
+        "data_description": {
+          "automatic_discovery": "Recommended for HTTPS. Use one session per poll. Turn off to select individual monitoring targets manually. Does not affect MQTT."
         }
       },
       "device": {
         "title": "Select alarm panel",
-        "description": "Choose the primary partition for zone activity and bypass switches. Enter the numeric panel code, including leading zeroes. Read-only mode blocks all control commands, not monitoring.",
+        "description": "Confirm the primary partition for bypass and existing zone IDs. Enter the numeric panel code, including leading zeroes. Monitoring uses the code even when controls are blocked.",
         "data": {
           "device_id": "Alarm panel",
           "panel_code": "Panel code",
           "partition": "Primary partition",
           "read_only": "Read-only mode",
-          "stay_only": "Allow only Arm home (Stay 1)"
+          "control_policy": "Control policy"
         },
         "data_description": {
-          "stay_only": "Allows only Stay profile 1 on supported partitions, including panels with individual status. Blocks disarm, bypass and all other modes. Read-only mode overrides this option."
+          "control_policy": "Monitor only blocks commands. Arm only blocks disarm and bypass. Full enables verified controls, but individual-status panels only support arming. Keep existing limits preserves earlier restrictions."
         }
       },
       "reauth_confirm": {
@@ -86,24 +90,25 @@
     "step": {
       "init": {
         "title": "ArmME options",
-        "description": "**Confirm your zone target before saving.** The primary partition is currently {current}. Changing it redirects the existing zone sensors and bypass switches, including automations that use them. To monitor more zones without moving controls, select additional partitions instead. Each adds a separate session per poll.",
+        "description": "Primary partition: {current}. Changing the primary redirects existing zone and bypass targets. Automatic discovery monitors assigned partitions in one session. Manual extras each use a separate session. Switching discovery mode reloads these settings.",
         "data": {
           "partition": "Primary partition for existing zones and bypass switches",
           "update_interval": "Polling interval (seconds)",
           "read_only": "Read-only mode",
-          "stay_only": "Allow only Arm home (Stay 1)",
           "session_timeout": "Confirmed session timeout",
           "communicator_interval": "Communicator refresh interval (seconds)",
           "wifi_diagnostics": "Wi-Fi diagnostics",
-          "extra_partitions": "Additional partitions to monitor"
+          "extra_partitions": "Additional partitions to monitor",
+          "automatic_discovery": "Discover all assigned partitions",
+          "control_policy": "Control policy"
         },
         "data_description": {
           "read_only": "Block all arm, disarm and bypass commands. Monitoring still uses your saved panel code.",
-          "stay_only": "Allows only Stay profile 1 on supported partitions, including panels with individual status. Blocks disarm, bypass and all other modes. Read-only mode overrides this option.",
           "session_timeout": "Choose 30 seconds only if that expiry is confirmed for your panel. Custom numbers are whole minutes (5–1440). After the wait, Home Assistant uses the saved code to check status, never to repeat a command. If unsure, keep manual recovery.",
           "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
           "wifi_diagnostics": "Check the router and server link every five minutes. Signal bars require a scan every fifteen minutes. Address modes can store the local IP address, gateway and subnet mask in Home Assistant history.",
-          "extra_partitions": "Adds read-only zone sensors. Selecting the primary partition here has no effect."
+          "extra_partitions": "Adds read-only zone sensors. Selecting the primary partition here has no effect.",
+          "control_policy": "Monitor only blocks commands. Arm only blocks disarm and bypass. Full enables verified controls, but individual-status panels only support arming. Keep existing limits preserves earlier restrictions."
         }
       },
       "init_mqtt": {
@@ -145,6 +150,14 @@
         "15": "15 minutes",
         "30": "30 minutes",
         "60": "60 minutes"
+      }
+    },
+    "control_policy": {
+      "options": {
+        "monitor": "Monitor only",
+        "arm_only": "Arm only",
+        "full": "Full where supported",
+        "legacy": "Keep existing limits"
       }
     }
   },
@@ -429,11 +442,19 @@
       },
       "communicator_ac_failure": {
         "name": "Communicator AC failure"
+      },
+      "stay_profile": {
+        "name": "{partition} · {profile}"
       }
     },
     "alarm_control_panel": {
       "mqtt_partition": {
         "name": "Partition {number}"
+      }
+    },
+    "button": {
+      "arm_profile": {
+        "name": "{partition} · Arm {profile}"
       }
     }
   },
@@ -491,6 +512,9 @@
     },
     "mqtt_stopped": {
       "message": "ArmME MQTT monitoring stopped. Verify the device, credentials and access. If a code was used, check that the session ended before reconfiguring."
+    },
+    "arm_only": {
+      "message": "Arm only blocks disarm and zone bypass."
     }
   },
   "issues": {

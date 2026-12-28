@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterator
 from functools import partial
 from typing import Literal
 
-from pyfskelec import PartitionStatus
+from pyfskelec import PartitionStatus, StayProfile
 from pyfskelec.async_client import MonitoringSnapshot
 
 from homeassistant.components.binary_sensor import (
@@ -13,6 +13,7 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
@@ -20,6 +21,7 @@ from .entity import (
     ArmmeEntity,
     MqttEntity,
     async_discover_rows,
+    panel_key,
     partition_name,
     zone_name,
 )
@@ -82,6 +84,15 @@ async def async_setup_entry(
     if coordinator.wifi.enabled:
         async_add_entities(ArmmeRadioSensor(coordinator, key) for key in _RADIO_FLAGS)
 
+    # Do not break existing automations or registry preferences when a
+    # manually monitored secondary becomes a confirmed shared zone.
+    namespace = panel_key(coordinator)
+    previous = {
+        row.unique_id
+        for row in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        if row.domain == "binary_sensor"
+    }
+
     def zones(partition: int | None = None) -> Discovery:
         prefix = "" if partition is None else f"partition-{partition}-"
         rows = (
@@ -89,9 +100,22 @@ async def async_setup_entry(
             if partition is None
             else coordinator.extra_zones[partition]
         )
-        for number, row in enumerate(rows, 1):
-            if coordinator.zone_membership(number, partition) is False:
+        target = coordinator.partition if partition is None else partition
+        if not coordinator.visible_partition(target):
+            return
+        inventory = coordinator.inventory
+        slots = inventory.zones if inventory else range(1, len(rows) + 1)
+        for number in slots:
+            member = coordinator.zone_membership(number, partition)
+            if member is False:
                 continue
+            row = coordinator.zone_status(number, partition)
+            if row is None and not (
+                inventory and (member is True or coordinator.capability.partitions == 1)
+            ):
+                # Capacity is not evidence of membership on a shared panel.
+                continue
+            members = coordinator.zone_partitions(number)
             fields: tuple[str, ...] = (*_ZONE_FIELDS, *_ZONE_DETAILS)
             # Missing primary rows temporarily disable switches, not write support.
             if partition is not None or (
@@ -100,7 +124,16 @@ async def async_setup_entry(
             ):
                 fields = (*fields, "bypassed")
             for field in fields:
-                if getattr(row, field) is None:
+                if (
+                    field == "is_active"
+                    and target in members
+                    and target != members[0]
+                    and f"{namespace}-{prefix}zone-{number}" not in previous
+                ):
+                    continue
+                if field != "is_active" and (
+                    row is None or getattr(row, field) is None
+                ):
                     continue
                 suffix = f"{prefix}zone-{number}"
                 if field != "is_active":
@@ -122,6 +155,13 @@ async def async_setup_entry(
         for key, read in _HEALTH_FLAGS.items():
             if read(coordinator.data) is not None:
                 yield key, partial(ArmmeRadioSensor, coordinator, key)
+        if (inventory := coordinator.inventory) is not None:
+            for n in inventory.partitions:
+                for profile in inventory.profiles:
+                    yield (
+                        f"partition-{n}-stay-{profile.number}",
+                        partial(ProfileSensor, coordinator, n, profile),
+                    )
         for number, row in coordinator.partition_statuses.items():
             for field in (*_PARTITION_FAULTS, *_ALARM_CAUSES):
                 if getattr(row, field) is not None:
@@ -152,6 +192,41 @@ async def async_setup_entry(
                     )
 
     async_discover_rows(coordinator, async_add_entities, discover)
+
+
+class ProfileSensor(ArmmeEntity, BinarySensorEntity):
+    """Report individual Stay flags without granting any controls."""
+
+    _attr_translation_key = "stay_profile"
+
+    def __init__(
+        self, coordinator: ArmmeDataUpdateCoordinator, number: int, profile: StayProfile
+    ) -> None:
+        """Keep stable identity even with duplicate display names."""
+        super().__init__(coordinator, f"partition-{number}-stay-{profile.number}")
+        self._number = number
+        self._profile = profile
+        self._attr_translation_placeholders = {
+            "partition": partition_name(coordinator, number),
+            "profile": profile.name,
+        }
+
+    @property
+    def available(self) -> bool:
+        """A missing partition is unavailable; a missing flag is unknown."""
+        inventory = self.coordinator.inventory
+        return (
+            super().available
+            and inventory is not None
+            and self._profile in inventory.profiles
+            and self.coordinator.partition_status(self._number) is not None
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        """Read only the requested numeric slot."""
+        row = self.coordinator.partition_status(self._number)
+        return self._profile.active(row) if row is not None else None
 
 
 class ArmmeRadioSensor(ArmmeEntity, BinarySensorEntity):
@@ -232,6 +307,15 @@ class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):
         return super().available and self.is_on is not None
 
     @property
+    def extra_state_attributes(self) -> dict[str, list[int]] | None:
+        """List only confirmed links; never use a name as the zone identity."""
+        if self._field == "is_active":
+            members = self.coordinator.zone_partitions(self._number)
+            if (self._partition or self.coordinator.partition) in members:
+                return {"partitions": sorted(members)}
+        return None
+
+    @property
     def is_on(self) -> bool | None:
         """Return the reported flag, or None when no reading is available."""
         if (
@@ -240,6 +324,8 @@ class ArmmeBinarySensor(ArmmeEntity, BinarySensorEntity):
             and self.coordinator.can_bypass(self._number)
         ):
             # A reporting-only fallback must not duplicate a restored switch.
+            return None
+        if not self._is_zone and not self.coordinator.visible_partition(self._number):
             return None
         row = (
             self.coordinator.zone_status(self._number, self._partition)

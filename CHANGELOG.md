@@ -2,18 +2,17 @@
 
 ## Unreleased
 
-- Use [pyfskelec 0.3.9](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.9)
-  to check zone membership on supported HTTPS panels in existing sessions
-  ([#19](https://github.com/RenierM26/fsk_armme/issues/19)). Suppress confirmed
-  exclusions without renumbering zones. Shared and unknown rows are retained.
-  Old excluded entities become unavailable; review automations using them.
-  Add assignment counts to diagnostics and show available model information
-  in the HTTPS setup list. Keep your existing entry.
-- Add **Allow only Arm home (Stay 1)** to HTTPS setup and options. Individual
-  status panels remain monitoring-only unless explicitly enabled and supported.
-  On bulk panels this option restricts controls to Stay 1. Read-only wins.
-  Disarm and bypass are blocked in Stay-only mode. No command is retried.
-
+- Add automatic HTTPS discovery for [#19](https://github.com/RenierM26/fsk_armme/issues/19)
+  using [pyfskelec #48](https://github.com/RenierM26/pyfskelec/pull/48).
+  Discover assigned partitions, zone membership and named Stay profiles in
+  one guarded session per poll. Combine newly discovered activity only with
+  explicit shared identity. Keep existing scoped IDs, names and visibility.
+  Suppress confirmed exclusions without renumbering. Check automations using
+  excluded zones, which become unavailable. Add redacted discovery counts.
+- Offer Monitor only, Arm only and Full where supported rather than per-profile
+  options. On individual-status panels only verified arming is supported.
+  New automatic entries default to monitoring. Existing entries keep their
+  settings and restrictions; opt in under Configure. No change to MQTT.
 - Show monitoring mode, the latest failure reason and outage timing in
   [Monitoring status](README.md#monitoring-health). Add setup, session wait
   and HTTPS partition coverage details to support downloads. Device downloads

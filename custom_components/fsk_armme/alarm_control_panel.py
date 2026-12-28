@@ -47,7 +47,12 @@ async def async_setup_entry(
 
     def discover() -> Iterator[tuple[str, Callable[[], ArmmeEntity]]]:
         numbers = set(coordinator.partition_statuses)
-        numbers.add(coordinator.partition)
+        if coordinator.inventory is not None:
+            numbers.update(coordinator.inventory.partitions)
+        if not coordinator.automatic or coordinator.visible_partition(
+            coordinator.partition
+        ):
+            numbers.add(coordinator.partition)
         for number in sorted(numbers):
             yield str(number), partial(ArmmeAlarmControlPanel, coordinator, number)
 
@@ -76,7 +81,9 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
             return features
         if self.coordinator.stay_only:
             return AlarmControlPanelEntityFeature.ARM_HOME
-        if cap.partition_all_status:
+        if cap.partition_all_status or (
+            cap.partition_status and self.coordinator.arm_only
+        ):
             if cap.away_arm:
                 features |= AlarmControlPanelEntityFeature.ARM_AWAY
             if cap.stay_arm and cap.stay_arms >= 1:
@@ -96,6 +103,11 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
     @property
     def alarm_state(self) -> AlarmControlPanelState | None:
         """Map the reported partition mode to a Home Assistant alarm state."""
+        if (
+            not self.coordinator.automatic
+            and self._number not in self.coordinator.observed_grants
+        ):
+            return None
         status = self.coordinator.partition_status(self._number)
         if status is None:
             return None
@@ -104,6 +116,11 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
     @property
     def extra_state_attributes(self) -> dict[str, list[int]] | None:
         """Retain the profile numbers when multiple stays map to Home."""
+        if (
+            not self.coordinator.automatic
+            and self._number not in self.coordinator.observed_grants
+        ):
+            return None
         status = self.coordinator.partition_status(self._number)
         if status is not None and status.active_stay_profiles:
             return {"active_stay_profiles": sorted(status.active_stay_profiles)}
