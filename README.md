@@ -98,12 +98,16 @@ refer to. Review any automations using them before changing partitions.
 
 ## ArmME MQTT
 
-By default the integration uses the transport advertised by ArmME. Automatic
-MQTT enrollment requires an enabled device explicitly marked `IsRest=false`
-with an unambiguous decimal communicator serial. Account discovery is still
-HTTPS. An HTTPS entry never switches automatically if polling or Wi-Fi fails.
-[Force MQTT](#force-mqtt-experimental) can add events alongside HTTPS.
-You do not need Home Assistant’s MQTT integration.
+As in the ArmME app's normal startup, the account's device list selects
+the transport. Only an enabled device explicitly marked `IsRest=false` with an
+unambiguous decimal communicator serial can use MQTT. Account discovery
+still uses HTTPS. You do not need Home Assistant’s MQTT integration.
+
+**An HTTPS panel does not start an MQTT client.** A numeric serial, a failed
+poll, a Wi-Fi change or missing transport metadata does not switch it to the
+broker. Download diagnostics on a loaded HTTPS entry to see
+`account_transport`: `https` or `unknown`. This is the account's routing
+information, not a test of broker provisioning or cellular connectivity.
 
 The client connects directly to ArmME’s cloud broker over authenticated,
 certificate-verified secure WebSockets, using the account login. Choose
@@ -118,7 +122,7 @@ one of these **read-only** modes on the MQTT setup screen:
   with panel-wide access, not for restricted accounts. No arm, disarm,
   bypass or settings commands are sent.
 
-In MQTT-only mode the first report must arrive before setup completes. The stream updates cellular
+A usable state must arrive before MQTT setup completes. The stream updates cellular
 carrier, network mode, raw signal (units unknown), modem and communicator
 firmware, Wi-Fi router and server flags and the last reported link code. The
 raw code can be older than the carrier. **Active communication path** shows
@@ -130,7 +134,7 @@ or under **Configure** to see a masked suffix if a valid ICCID is reported.
 This may be stored in Home Assistant history. The complete identifier is
 never published. A suffix is neither a unique identifier nor a slot number.
 
-In MQTT-only mode a disconnect makes live readings unavailable. Local monitoring status and
+A disconnect makes live MQTT readings unavailable. Local monitoring status and
 the previous communicator change time remain visible. A connection lost after the
 first **communicator-only** reading can restart after 30 seconds with fresh
 discovery and an empty cache, even if the connection drops during setup.
@@ -143,68 +147,52 @@ the session ended, then use
 **Reconfigure** to enter credentials again. Leaving the code blank switches
 to communicator-only monitoring. This is separate from HTTPS session recovery.
 
-### Force MQTT (experimental)
+### MQTT event reports
 
-**Force MQTT (events alongside HTTPS)** keeps your existing polling interval,
-partitions, controls and read-only setting. HTTPS remains the source of all
-entities, including Device info. The optional MQTT listener runs in the
-background, so a timeout, refusal or disconnect does not fail HTTPS setup,
-disable alarm controls or prevent a diagnostics download. This is a local
-test, not a change to ArmME provisioning. It requires an HTTPS device
-(`IsRest=true`) with a valid, unambiguous decimal serial.
+For an MQTT device, open **Developer tools → Events** and listen to
+`fsk_armme_mqtt` before setup or **Reconfigure**. Select **MQTT event
+reports** on the credential form. Leave the panel code blank for
+communicator-only reporting. If you were monitoring partitions, leaving the
+code blank removes that monitoring. Leave all reports unselected to turn
+off events and use only the usual subscriptions.
 
-1. Open **Developer tools → Events** and listen for `fsk_armme_mqtt`.
-2. Under **Settings → Devices & services → FSK ArmME → Configure**, select
-   **Force MQTT (events alongside HTTPS)**. Leave **MQTT only** off.
-   New entries require the normal HTTPS panel code.
-3. Look for `events_only: true` in the events, or download diagnostics
-   and check `last_forced_mqtt`. **Integration transport** stays HTTPS.
-   To stop listening, turn off Force MQTT in **Configure**.
+- Start with **Status and firmware changes**. This uses existing subscriptions.
+  `update` summarizes changes by field name, Wi-Fi flags and permitted
+  partition/zone counts, not the alarm states or individual sensor values.
+- Optionally select one or more app message types. A `diagnostic` event
+  identifies the message in `last_diagnostic.topic`. **Settings** reports
+  flags, raw timers/delays (units not assumed), serial format and, with
+  panel-wide access, row counts. **Wi-Fi** reports known section names
+  and the network count when present. **Request** reports receipt only,
+  not command success. **WTT** reports known section names only.
+- These topics share the same connection. They add no publications, Wi-Fi
+  scans, settings requests or extra panel sessions. A broker can be silent or
+  refuse a topic. Refusal of any subscription stops the whole attempt before
+  sending the Info request or panel code. Try fewer topics under **Reconfigure**.
 
-The listener uses the account login over secure WebSockets for communicator
-Status and Info only. It requests Info once. **It never sends the panel PIN
-over MQTT**, subscribes to the Panel topic or opens a second panel session.
-It checks the device on the existing HTTPS account at startup and every two
-minutes while receiving data. A failed check or a change in access stops
-the listener. A terminal failure emits a reason and a log warning. There
-is one attempt per entry load, not a retry on each poll.
+Any selection includes connection events. `discovering` and `connecting`
+indicate attempts, not success. The first `update` (or `ready` if updates
+are off) and an initial timeout include `startup`: connection and
+subscription acceptance, whether the Info request was **queued**, and counts
+of received, retained, pre-request, decoded, diagnostic and ignored messages.
+These are startup counts, not lifetime totals. `initial_timeout` means no
+usable state within 15 seconds. Compare `messages_received` with
+`messages_diagnostic` and `messages_ignored` to distinguish silence from
+other traffic. Diagnostic messages never make the alarm available.
 
-**MQTT only (replaces HTTPS)** is a separate experiment. It disables
-controls and replaces polling with the read-only modes above. At enrollment,
-a code opts into a broker panel session; leave it blank for communicator
-data only. When switching from HTTPS, sharing the saved code requires
-separate consent. In MQTT-only mode, reconfiguring with a blank code also
-removes the saved HTTPS code. Setup errors now describe known failures
-directly, even if Home Assistant offers no download.
+Entry and device diagnostics include the latest attempt under `last_mqtt`,
+including per-topic counts when reports arrived. Downloads do not reconnect.
+The local event also includes Home Assistant's `config_entry_id`. Reports
+exclude broker paths, raw messages, credentials, serials, SIM digits, network
+names and addresses. Home Assistant may retain events in history.
 
-**Switching from the earlier Force MQTT preview:** existing overrides are
-shown as **MQTT only**. If a panel code was used, verify that the previous
-session has ended first. In **Configure**, turn **MQTT only** off, turn
-**Force MQTT (events alongside HTTPS)** on and save. A previous block still
-prevents reuse of the code. Once the session has ended, use **Reconfigure**
-to enter your credentials and panel code. Switching modes never clears a
-block by itself.
-
-**Reading the result.** The event's `event` field progresses from
-`discovering` to `connecting` and then `update`, `failed`, `disconnected`
-or `stopped`. Connecting means an attempt, **not** broker acceptance.
-The local `config_entry_id` distinguishes entries. Download entry or device
-diagnostics and look for `last_forced_mqtt` for the last attempt without
-that ID. The most recent attempt remains available after turning the
-option off. This in-memory summary resets on the next attempt, entry removal or Home Assistant restart.
-Events may be retained in Home Assistant history.
-
-- `snapshot_count` counts the first SDK snapshot and subsequent visible
-  changes. `changed_fields`, `reported_fields`, Wi-Fi flags and permitted
-  partition and zone counts summarize decoded data. Counts describe the
-  current merged snapshot, not individual messages. No raw payload, topic,
-  name, serial, SIM digits, code, alarm state or zone value is included.
-- `initial_timeout` with zero snapshots means no usable initial state within
-  the SDK's 15-second wait. Panel monitoring needs partition or zone data;
-  communicator data alone does not complete setup in that mode. The SDK
-  does not expose every packet, so this cannot prove the broker sent nothing.
-  `early_disconnect`, `subscription_refused` and `panel_refused_or_closed`
-  distinguish other outcomes. Downloads do not retry or contact the broker.
+**Upgrading from a PR #21 preview:** The listener alongside HTTPS is retired;
+HTTPS polling and controls continue as configured. If you previously chose
+**MQTT only** for an HTTPS panel, the entry stays stopped. Confirm that the
+old session ended, then use **Reconfigure** with your password and panel
+code to resume HTTPS in **Monitor only** mode. Review permissions in
+**Configure** before enabling controls. Existing native MQTT entries do
+not need migration.
 
 ## Monitoring options
 

@@ -23,18 +23,15 @@
           "partition": "Primary partition",
           "automatic_discovery": "Discover all assigned HTTPS partitions",
           "read_only": "Read-only mode",
-          "control_policy": "Control policy",
-          "force_mqtt": "MQTT only (replaces HTTPS)",
-          "mqtt_events": "Force MQTT (events alongside HTTPS)"
+          "control_policy": "Control policy"
         },
         "data_description": {
-          "force_mqtt": "Use ArmME’s cloud broker instead of HTTPS polling. Do not select this for events alongside HTTPS. This disables controls and can leave monitoring unavailable. Leave the panel code blank for communicator data only. If supplied, the code is sent to the broker and renewed about every 170 seconds. Home Assistant receives diagnostic events.",
-          "mqtt_events": "Keep HTTPS polling and your current controls. Try ArmME’s cloud broker with your account credentials, never the panel code. Listen for fsk_armme_mqtt in Developer tools → Events. A silent broker won’t stop HTTPS."
+          "control_policy": "Monitor only blocks commands. Arm only blocks disarm and bypass. Full enables verified controls, but individual-status panels only support arming. Keep existing limits preserves earlier restrictions."
         }
       },
       "reauth_confirm": {
         "title": "Reauthenticate ArmME",
-        "description": "Update your ArmME credentials. In MQTT-only mode, leave the panel code blank to use communicator diagnostics without a panel session. When Force MQTT events are enabled, the broker uses your account login but not the panel code.",
+        "description": "Update your ArmME credentials. For MQTT devices, leave the panel code blank for communicator data only. Entering a code starts panel monitoring and resends it about every 170 seconds.",
         "data": {
           "password": "Password",
           "panel_code": "Panel code"
@@ -42,11 +39,15 @@
       },
       "reconfigure": {
         "title": "Update ArmME credentials",
-        "description": "Enter your account password and numeric panel code. In MQTT-only mode, leave the code blank for communicator diagnostics without a panel session. After a stopped panel session, verify it has ended before providing a code. Saving starts monitoring, not an alarm command. In MQTT-only mode, leaving the code blank also removes the saved HTTPS code. You will need it to resume polling. When Force MQTT events are enabled, the broker uses your account login but not the panel code.",
+        "description": "Enter your account password. For HTTPS, enter the numeric panel code. When restoring a retired MQTT-only preview, verify the previous session ended first; HTTPS resumes in Monitor only mode. For an MQTT device, leave the code blank for communicator data only or enter it to renew a panel session about every 170 seconds.",
         "data": {
           "password": "Password",
           "panel_code": "Panel code",
-          "session_ended": "I confirmed the previous panel session has ended"
+          "session_ended": "I confirmed the previous panel session has ended",
+          "mqtt_reports": "MQTT event reports"
+        },
+        "data_description": {
+          "mqtt_reports": "Optional. Listen for fsk_armme_mqtt in Developer tools → Events. Any selection includes connection details. Extra topics are passive, but if the broker refuses one, monitoring stops. Clear the selection to use standard subscriptions."
         }
       },
       "confirm_session": {
@@ -68,7 +69,11 @@
         "description": "Read-only monitoring via ArmME’s cloud broker. Leave the code blank for communicator diagnostics only. Entering a code starts a panel session and resends the code about every 170 seconds for partition and zone updates. No controls are enabled. The optional SIM suffix can appear in history.",
         "data": {
           "panel_code": "Panel code for live panel monitoring (optional)",
-          "include_sim_suffix": "Show the last four SIM card digits"
+          "include_sim_suffix": "Show the last four SIM card digits",
+          "mqtt_reports": "MQTT event reports"
+        },
+        "data_description": {
+          "mqtt_reports": "Optional. Listen for fsk_armme_mqtt in Developer tools → Events. Any selection includes connection details. Extra topics are passive, but if the broker refuses one, monitoring stops. Clear the selection to use standard subscriptions."
         }
       }
     },
@@ -82,8 +87,7 @@
       "automatic_unavailable": "This panel doesn't report the HTTPS capabilities required for automatic discovery. Turn off Discover all assigned HTTPS partitions to monitor the selected partition manually.",
       "cannot_verify_partition": "ArmME couldn't verify this device, its partition count or your access. Check the panel and try again.",
       "partition_names_changed": "The selected partition name changed. Check the current name and number before confirming.",
-      "invalid_partition": "Select an existing positive, whole partition number.",
-      "mqtt_conflict": "Select either Force MQTT for events alongside HTTPS or MQTT only to replace polling, not both."
+      "invalid_partition": "Select an existing positive, whole partition number."
     },
     "abort": {
       "session_changed": "The recovery status has changed. Check the integration before trying again.",
@@ -106,9 +110,7 @@
           "wifi_diagnostics": "Wi-Fi diagnostics",
           "extra_partitions": "Additional partitions to monitor",
           "automatic_discovery": "Discover all assigned partitions",
-          "control_policy": "Control policy",
-          "force_mqtt": "MQTT only (replaces HTTPS)",
-          "mqtt_events": "Force MQTT (events alongside HTTPS)"
+          "control_policy": "Control policy"
         },
         "data_description": {
           "read_only": "Block all arm, disarm and bypass commands. Monitoring still uses your saved panel code.",
@@ -116,38 +118,20 @@
           "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
           "wifi_diagnostics": "Check the router and server link every five minutes. Signal bars require a scan every fifteen minutes. Address modes can store the local IP address, gateway and subnet mask in Home Assistant history.",
           "extra_partitions": "Adds read-only zone sensors. Selecting the primary partition here has no effect.",
-          "control_policy": "Monitor only blocks commands. Arm only blocks disarm and bypass. Full enables verified controls, but individual-status panels only support arming. Keep existing limits preserves earlier restrictions.",
-          "force_mqtt": "Try read-only monitoring on ArmME’s cloud broker instead of HTTPS polling. Do not select this for events alongside HTTPS. No automatic fallback. Choose whether to send the saved code on the next screen.",
-          "mqtt_events": "Keep HTTPS polling and your current controls. Try ArmME’s cloud broker with your account credentials, never the panel code. Listen for fsk_armme_mqtt in Developer tools → Events. A silent broker won’t stop HTTPS."
+          "control_policy": "Monitor only blocks commands. Arm only blocks disarm and bypass. Full enables verified controls, but individual-status panels only support arming. Keep existing limits preserves earlier restrictions."
         }
       },
       "init_mqtt": {
         "title": "ArmME MQTT diagnostics",
-        "description": "Only the last four digits can be shown. Home Assistant may store them in history. Changing this option restarts monitoring. Use Reconfigure to change the password or panel code.",
+        "description": "Use Reconfigure to choose event reports or change panel monitoring. The optional SIM suffix may be stored in entity history.",
         "data": {
           "include_sim_suffix": "Show the last four SIM card digits"
-        }
-      },
-      "force_mqtt": {
-        "title": "MQTT only (experimental)",
-        "description": "MQTT only replaces HTTPS polling and disables controls. If you used a panel code, verify that the previous session ended before switching. Turn off MQTT only to restore HTTPS. A blocked code still requires Reconfigure.",
-        "data": {
-          "force_mqtt": "MQTT only (replaces HTTPS)",
-          "mqtt_panel": "Use the saved panel code for read-only panel monitoring",
-          "include_sim_suffix": "Show the last four SIM card digits",
-          "mqtt_events": "Force MQTT (events alongside HTTPS)"
-        },
-        "data_description": {
-          "mqtt_panel": "Off: communicator data only, no PIN. On: sends the PIN to ArmME’s broker and renews the session about every 170 seconds. After an unexpected stop, check the session and use Reconfigure.",
-          "include_sim_suffix": "Home Assistant may store the digits in entity history. They are excluded from MQTT events and downloads.",
-          "mqtt_events": "Turn off MQTT only and select this to restore HTTPS with a separate communicator event feed. The MQTT feed uses your account credentials, not the panel code."
         }
       }
     },
     "abort": {
       "options_changed": "ArmME settings or selected partitions changed while this form was open. Nothing was saved. Reopen Configure and check the partition names, numbers and read-only mode before saving.",
-      "session_blocked": "Resolve the previous session or code refusal before enabling MQTT. Check that the session ended and use Reconfigure.",
-      "mqtt_conflict": "Select either Force MQTT for events alongside HTTPS or MQTT only to replace polling, not both."
+      "mqtt_preview": "The MQTT-only preview is retired. Confirm the old session has ended, then use Reconfigure to restore HTTPS in Monitor only mode. No connection was attempted."
     },
     "error": {
       "automatic_unavailable": "This panel doesn't report the HTTPS capabilities required for automatic discovery. Nothing was saved. Turn off Discover all assigned partitions to use manual monitoring.",
@@ -186,6 +170,15 @@
         "arm_only": "Arm only",
         "full": "Full where supported",
         "legacy": "Keep existing limits"
+      }
+    },
+    "mqtt_reports": {
+      "options": {
+        "updates": "Status and firmware changes (no extra subscriptions)",
+        "settings": "Settings: reporting flags, timers and counts",
+        "wifi": "Wi-Fi: sections and network count",
+        "request": "Request: receipt only",
+        "wtt": "WTT: section names only"
       }
     }
   },
@@ -549,7 +542,7 @@
       "message": "Home Assistant could not request the ArmME MQTT subscriptions. Check connectivity to the broker."
     },
     "mqtt_subscription_refused": {
-      "message": "The ArmME MQTT broker refused one or more subscriptions. Check access to the selected device."
+      "message": "The broker did not accept every subscription. If you selected extra MQTT event reports, use Reconfigure to try fewer topics or remove them."
     },
     "mqtt_request_failed": {
       "message": "Home Assistant could not send the ArmME MQTT status request. Check connectivity to the broker."
@@ -583,6 +576,9 @@
     },
     "mqtt_session_blocked": {
       "message": "A previous session or code issue is blocking setup. No panel code was sent on this attempt. Verify that the previous session has ended, then use Reconfigure to confirm your credentials."
+    },
+    "mqtt_preview": {
+      "message": "The MQTT-only preview is retired. Confirm the old session has ended, then use Reconfigure to restore HTTPS in Monitor only mode. No connection was attempted."
     }
   },
   "issues": {
@@ -612,7 +608,7 @@
     },
     "mqtt_stopped": {
       "title": "ArmME MQTT monitoring stopped for {entry}",
-      "description": "Verify the device, account and connection. For communicator-only monitoring, reload the entry. If a panel code was used, check that the previous session ended and use **Reconfigure** to enter your password and code again. Leave the code blank for communicator diagnostics only. No alarm command was sent. For an HTTPS device, turn MQTT only off under Configure to return to polling. A blocked PIN still requires Reconfigure."
+      "description": "Verify the device, account and connection. For communicator-only monitoring, reload the entry. If a panel code was used, check that the previous session ended and use **Reconfigure** to enter your password and code again. Leave the code blank for communicator diagnostics only. No alarm command was sent. If a broker subscription was refused, try fewer MQTT event reports under **Reconfigure**."
     }
   },
   "services": {

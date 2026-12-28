@@ -19,9 +19,6 @@ from homeassistant.loader import async_get_integration
 from .const import (
     CONF_EXTRA_PARTITIONS,
     CONF_MQTT_BLOCK,
-    CONF_MQTT_EVENTS,
-    CONF_MQTT_ONLY,
-    CONF_MQTT_PANEL,
     CONF_PANEL_CODE,
     CONF_SESSION_TIMEOUT,
     DOMAIN,
@@ -89,12 +86,6 @@ def _mqtt_details(entry: MqttEntry) -> dict[str, Any]:
         "panel_monitoring": entry.data.get(CONF_PANEL_CODE) is not None,
         "session_blocked": bool(entry.data.get(CONF_MQTT_BLOCK)),
     }
-    if entry.options.get(CONF_MQTT_ONLY) is True:
-        details.update(
-            force_mqtt=True,
-            panel_monitoring=entry.options.get(CONF_MQTT_PANEL) is True
-            and bool(entry.data.get(CONF_PANEL_CODE)),
-        )
     if entry.state is ConfigEntryState.LOADED:
         monitor = entry.runtime_data
         details["panel_monitoring"] = monitor.panel_monitoring
@@ -123,10 +114,7 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Report support and connectivity, never the raw entry or a panel snapshot."""
     integration = await async_get_integration(hass, DOMAIN)
-    events_only = entry.options.get(CONF_MQTT_EVENTS) is True
-    packages = await hass.async_add_executor_job(
-        _package_versions, events_only or is_mqtt(entry)
-    )
+    packages = await hass.async_add_executor_job(_package_versions, is_mqtt(entry))
     common: dict[str, Any] = {
         "entry_state": entry.state.value,
         "versions": {
@@ -136,7 +124,7 @@ async def async_get_config_entry_diagnostics(
         },
     }
     if attempt := last_attempt(hass, entry.entry_id):
-        common["last_forced_mqtt"] = attempt
+        common["last_mqtt"] = attempt
     if entry.state in (ConfigEntryState.SETUP_ERROR, ConfigEntryState.SETUP_RETRY):
         reason = setup_reason(
             entry.error_reason_translation_domain, entry.error_reason_translation_key
@@ -149,8 +137,6 @@ async def async_get_config_entry_diagnostics(
             common["setup_failure_reason"] = mqtt_reason
     if is_mqtt(entry):
         return {**common, "transport": "mqtt", **_mqtt_details(entry)}
-    if events_only:
-        common.update(force_mqtt=True, mqtt_events_only=True)
     common.update(
         transport="https",
         session_guard=blocked_reason(entry),
@@ -163,6 +149,9 @@ async def async_get_config_entry_diagnostics(
         return common
     coordinator = entry.runtime_data
     capability = coordinator.capability
+    common["account_transport"] = (
+        "https" if coordinator.device.is_rest is True else "unknown"
+    )
     health = coordinator.poll_health
     wifi = coordinator.wifi
     snapshot = coordinator.data

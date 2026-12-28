@@ -22,12 +22,10 @@ POLICIES = ("monitor", "arm_only", "full")
 CONF_COM_INTERVAL = "communicator_interval"
 CONF_WIFI = "wifi_diagnostics"
 CONF_MQTT = "armme_mqtt"
-# Earlier previews saved a transport replacement under "force_mqtt".
-# Keep that consent separate: never silently restore HTTPS controls or replay a PIN.
-CONF_MQTT_ONLY = "force_mqtt"
-CONF_MQTT_PANEL = "mqtt_panel"
 CONF_MQTT_BLOCK = "mqtt_blocked"
-CONF_MQTT_EVENTS = "mqtt_events"
+# Read only to retire unreleased transport overrides, never to start MQTT.
+CONF_MQTT_PREVIEW = "force_mqtt"
+CONF_MQTT_REPORTS = "mqtt_reports"
 CONF_SIM_SUFFIX = "include_sim_suffix"
 WIFI_MODES = ("off", "status", "network", "signal", "full")
 CONF_SESSION_UNCONFIRMED = "session_unconfirmed"

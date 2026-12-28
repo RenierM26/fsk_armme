@@ -1,9 +1,15 @@
-"""One sanitized Force MQTT attempt per entry, including failed initial setup."""
+"""One sanitized ArmME MQTT attempt per entry, including failed initial setup."""
 
+from copy import deepcopy
 from dataclasses import dataclass, field
-import logging
 
-from pyfskelec.mqtt import ArmMEMqttSnapshot, MqttCommunicatorStatus
+from pyfskelec.mqtt import (
+    ArmMEMqttDiagnostic,
+    ArmMEMqttSnapshot,
+    ArmMEMqttStartup,
+    ArmMEMqttTopic,
+    MqttCommunicatorStatus,
+)
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.util import dt as dt_util
@@ -11,11 +17,10 @@ from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN
 
-_LOGGER = logging.getLogger(__name__)
 EVENT_MQTT = f"{DOMAIN}_mqtt"
 _ATTEMPTS: HassKey[dict[str, dict[str, object]]] = HassKey(f"{DOMAIN}_mqtt_attempts")
 
-# pyfskelec 0.3.8 uses one exception class. Match only known complete messages;
+# The other SDK request errors share a class. Match only known complete messages;
 # unknown SDK/Paho text must never be relayed to the bus, logs or a download.
 _FAILURES = {
     "Could not configure the MQTT client": "client_setup",
@@ -78,6 +83,65 @@ _RADIO_FIELDS = (
 )
 
 
+# Only these four SDK labels may ever add a broker subscription.
+DIAGNOSTIC_TOPICS: tuple[ArmMEMqttTopic, ...] = ("Settings", "Wifi", "Request", "WTT")
+_SETTINGS_FIELDS = (
+    "send_panel_account_code",
+    "send_power_up",
+    "send_rf_auto_test",
+    "suppress_dial_tone",
+    "auto_test_timer",
+    "ac_fail_delay",
+    "ac_restore_delay",
+    "low_battery_delay",
+    "serial_format",
+    "serial_no_comms_timer",
+    "contact_no_comms_timer",
+    "zone_count",
+    "input_count",
+    "output_count",
+)
+
+
+def startup_details(report: ArmMEMqttStartup) -> dict[str, bool | int]:
+    """Expose the SDK's fixed milestones, including zero counts on a timeout."""
+    return {
+        "connack_accepted": report.connack_accepted,
+        "suback_accepted": report.suback_accepted,
+        "info_request_queued": report.info_request_queued,
+        "messages_received": report.messages_received,
+        "messages_retained": report.messages_retained,
+        "messages_before_request": report.messages_before_request,
+        "messages_decoded": report.messages_decoded,
+        "messages_diagnostic": report.messages_diagnostic,
+        "messages_ignored": report.messages_ignored,
+    }
+
+
+def _diagnostic_details(
+    report: ArmMEMqttDiagnostic, *, restricted: bool
+) -> dict[str, object]:
+    """Keep only known SDK fields. Never include command contents or channel IDs."""
+    details: dict[str, object] = {"topic": report.topic}
+    if report.topic == "Settings" and report.settings is not None:
+        details["settings"] = {
+            key: value
+            for key in _SETTINGS_FIELDS
+            if not (restricted and key.endswith("_count"))
+            and type(value := getattr(report.settings, key)) in (int, bool)
+        }
+    elif report.topic in ("Wifi", "WTT"):
+        allowed = (
+            ("SET", "INF", "NSD")
+            if report.topic == "Wifi"
+            else ("SET", "RED", "LEA", "DEL", "LAC", "DST", "RST", "CMD")
+        )
+        details["sections"] = [key for key in allowed if key in report.sections]
+        if report.topic == "Wifi" and report.network_count is not None:
+            details["network_count"] = report.network_count
+    return details
+
+
 def failure_code(error: Exception) -> str:
     """Categorize a known SDK failure without exporting exception details."""
     return _FAILURES.get(str(error), "mqtt_stopped")
@@ -85,8 +149,8 @@ def failure_code(error: Exception) -> str:
 
 @callback
 def last_attempt(hass: HomeAssistant, entry_id: str) -> dict[str, object] | None:
-    """Read the most recent forced attempt without opening a connection."""
-    return hass.data.get(_ATTEMPTS, {}).get(entry_id)
+    """Read the most recent MQTT attempt without opening a connection."""
+    return deepcopy(hass.data.get(_ATTEMPTS, {}).get(entry_id))
 
 
 @callback
@@ -101,16 +165,19 @@ def _now() -> str:
 
 @dataclass(slots=True)
 class MqttTrace:
-    """Record projected SDK changes, not broker acknowledgements or packets."""
+    """Keep projected SDK startup metadata and changes, never packets."""
 
     hass: HomeAssistant
     entry_id: str
     panel_monitoring: bool
-    events_only: bool = False
+    emit_updates: bool = True
     advertised_transport: str | None = None
+    diagnostic_counts: dict[str, int] = field(default_factory=dict)
+    last_diagnostic: dict[str, object] = field(default_factory=dict)
     started_at: str = field(default_factory=_now)
     snapshot_count: int = 0
     last_snapshot_at: str | None = None
+    startup: dict[str, bool | int] | None = None
     last_report: dict[str, object] = field(default_factory=dict)
     finished: bool = False
 
@@ -120,14 +187,8 @@ class MqttTrace:
         if self.finished:
             return
         self.finished = event in ("failed", "disconnected", "stopped")
-        if self.events_only and event in ("failed", "disconnected"):
-            _LOGGER.warning(
-                "ArmME MQTT event feed stopped (%s); HTTPS polling is independent",
-                reason,
-            )
         summary = {
             "event": event,
-            "events_only": self.events_only,
             "reason": reason,
             "advertised_transport": self.advertised_transport,
             "panel_monitoring": self.panel_monitoring,
@@ -137,11 +198,27 @@ class MqttTrace:
             "last_snapshot_at": self.last_snapshot_at,
             **self.last_report,
         }
+        if self.startup is not None:
+            summary["startup"] = self.startup.copy()
+        if self.last_diagnostic:
+            summary["diagnostic_counts"] = self.diagnostic_counts.copy()
+            summary["last_diagnostic"] = self.last_diagnostic
         self.hass.data.setdefault(_ATTEMPTS, {})[self.entry_id] = summary
         # Only the local event needs an HA identifier to distinguish entries.
         self.hass.bus.async_fire(
-            EVENT_MQTT, {"config_entry_id": self.entry_id, **summary}
+            EVENT_MQTT, {"config_entry_id": self.entry_id, **deepcopy(summary)}
         )
+
+    @callback
+    def diagnostic(self, report: ArmMEMqttDiagnostic, *, restricted: bool) -> None:
+        """Count a projected diagnostic without accepting it as a state reading."""
+        if self.finished or report.topic not in DIAGNOSTIC_TOPICS:
+            return
+        self.diagnostic_counts[report.topic] = (
+            self.diagnostic_counts.get(report.topic, 0) + 1
+        )
+        self.last_diagnostic = _diagnostic_details(report, restricted=restricted)
+        self.record("diagnostic")
 
     @callback
     def update(
@@ -163,6 +240,10 @@ class MqttTrace:
             return
         self.snapshot_count += 1
         self.last_snapshot_at = _now()
+        if not self.emit_updates:
+            if previous is None:
+                self.record("ready")
+            return
         self.last_report = {
             "changed_fields": changed,
             "reported_fields": [

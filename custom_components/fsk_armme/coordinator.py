@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import logging
 import math
 from time import monotonic, perf_counter
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from pyfskelec import (
     ArmMEAuthError,
@@ -67,7 +67,6 @@ from .const import (
     CONF_AUTOMATIC,
     CONF_COM_INTERVAL,
     CONF_EXTRA_PARTITIONS,
-    CONF_MQTT_ONLY,
     CONF_PANEL_CODE,
     CONF_PENDING_ASSIGNMENT,
     CONF_POLICY,
@@ -85,9 +84,6 @@ from .health import FailureReason, MonitoringIncident, poll_reason
 from .session_recovery import async_retry_after, blocked_reason, defer_session
 from .transport import PanelTransport
 from .wifi import WifiPolling
-
-if TYPE_CHECKING:
-    from .mqtt import MqttCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 _ACCESS_RECHECK_INTERVAL = timedelta(minutes=5).total_seconds()
@@ -115,7 +111,6 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     client: AsyncArmMEClient
     device: DeviceSummary
     firmware_version: str | None = None
-    mqtt_events: MqttCoordinator | None = None
     names: DeviceConfigNames
     capability: DeviceCapability
 
@@ -921,7 +916,6 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Close the write gate as soon as the option is saved, including during reload."""
         return (
             self._read_only
-            or self.entry.options.get(CONF_MQTT_ONLY) is True
             or self.policy not in ("legacy", "arm_only", "full")
             or self.entry.options.get(CONF_POLICY, "legacy")
             not in ("legacy", "arm_only", "full")
@@ -1252,7 +1246,5 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     async def async_drain(self) -> None:
         """Stop accepting work and wait for the current transaction to settle."""
         self._closing = True
-        if self.mqtt_events is not None:
-            await self.mqtt_events.async_drain()
         async with self._transaction:
             pass

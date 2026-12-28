@@ -4,14 +4,13 @@
 
 - Fix Device info to show the communicator firmware instead of a panel
   version or date. Refresh it from existing HTTPS or MQTT readings.
-- Add [Force MQTT](README.md#force-mqtt-experimental) for compatible HTTPS
-  panels. This opt-in communicator feed sends `fsk_armme_mqtt` events and
-  reports `last_forced_mqtt` in diagnostics without replacing polling,
-  changing controls or sending the panel code to the broker. A silent or
-  unavailable broker does not prevent HTTPS setup.
-- Keep the separate **MQTT only** override for read-only monitoring,
-  including earlier preview entries. Explain known MQTT setup failures
-  directly in Home Assistant. A blocked code still requires Reconfigure.
+- Follow the app's account transport selection. On MQTT devices, opt in
+  to [event reports](README.md#mqtt-event-reports) and startup counters in
+  `fsk_armme_mqtt` and `last_mqtt` diagnostics. Listen passively for Settings,
+  Wifi, Request and WTT. Explain known setup failures in Home Assistant.
+- **PR #21 previews only:** retire both HTTPS transport overrides. The
+  additional listener stops. To restore an MQTT-only override, verify
+  the old session ended and use Reconfigure. HTTPS resumes in Monitor only.
 
 - **Breaking change for existing manual entries upgrading from 0.4.0:**
   Explicit partition exclusions apply even with automatic discovery off.
