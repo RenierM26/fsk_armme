@@ -58,6 +58,7 @@ from .const import (
     CONF_SESSION_TIMEOUT,
     CONF_SESSION_UNCONFIRMED,
     CONF_SIM_SUFFIX,
+    CONF_STAY_ONLY,
     CONF_UPDATE_INTERVAL,
     CONF_WIFI,
     DEFAULT_PARTITION,
@@ -83,7 +84,15 @@ _NO_SESSION = object()
 def _device_label(device: DeviceSummary) -> str:
     """Identify the destination without adding its serial to the entry title."""
     transport = "MQTT" if device.is_rest is False else "HTTPS"
-    return f"{device.name or 'ArmME'} ({transport} · ID {device.device_id})"
+    name = device.name or "ArmME"
+    if device.is_rest is True:
+        # Device list metadata only: never open each panel to identify it.
+        for model in (device.panel_type_name, device.device_type_name):
+            if isinstance(model, str) and model.strip().casefold() not in ("", "none"):
+                if model.strip().casefold() != name.strip().casefold():
+                    name = f"{name} · {model.strip()}"
+                break
+    return f"{name} ({transport} · ID {device.device_id})"
 
 
 def _partition_choices(count: int, names: Mapping[str, str]) -> list[SelectOptionDict]:
@@ -383,9 +392,11 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             DEFAULT_PARTITION,
         )
         read_only = False
+        stay_only = False
         if user_input is not None:
             target = partition_number(user_input[CONF_PARTITION], self._limit)
             read_only = user_input[CONF_READ_ONLY]
+            stay_only = user_input[CONF_STAY_ONLY]
             if user_input[CONF_DEVICE_ID] != selected:
                 errors["base"] = "device_missing"
             elif target is None:
@@ -426,6 +437,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_PARTITION: partition,
                         CONF_UPDATE_INTERVAL: _DEFAULT_SECONDS,
                         CONF_READ_ONLY: read_only,
+                        CONF_STAY_ONLY: stay_only,
                     },
                 )
 
@@ -441,6 +453,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_PARTITION, default=str(partition)
                     ): _partition_field(self._choices),
                     probatio.Required(CONF_READ_ONLY, default=read_only): bool,
+                    probatio.Required(CONF_STAY_ONLY, default=stay_only): bool,
                 }
             ),
             errors=errors,
@@ -705,6 +718,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         com = entry.options.get(CONF_COM_INTERVAL, _DEFAULT_COM)
         wifi = entry.options.get(CONF_WIFI, "off")
         read_only = entry.options.get(CONF_READ_ONLY, False) is not False
+        stay_only = entry.options.get(CONF_STAY_ONLY, False) is True
         timeout = entry.options.get(CONF_SESSION_TIMEOUT, 0)
         saved_extra = entry.options.get(CONF_EXTRA_PARTITIONS, [])
         extra = saved_extra
@@ -750,6 +764,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             if timeout != SESSION_TIMEOUT_30S:
                 timeout = whole_number(timeout)
             read_only = user_input[CONF_READ_ONLY]
+            stay_only = user_input[CONF_STAY_ONLY]
             if target is None:
                 errors[CONF_PARTITION] = "invalid_partition"
             elif (
@@ -829,6 +844,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                         CONF_WIFI: wifi,
                         CONF_SESSION_TIMEOUT: timeout,
                         CONF_READ_ONLY: read_only,
+                        CONF_STAY_ONLY: stay_only,
                         CONF_EXTRA_PARTITIONS: [n for n in extra if n != target],
                     },
                 )
@@ -860,6 +876,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 )
             ),
             probatio.Required(CONF_READ_ONLY, default=read_only): bool,
+            probatio.Required(CONF_STAY_ONLY, default=stay_only): bool,
             probatio.Required(
                 CONF_SESSION_TIMEOUT, default=str(timeout or 0)
             ): SelectSelector(

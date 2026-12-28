@@ -64,15 +64,17 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs [pyfskelec 0.3.8](https://pypi.org/project/pyfskelec/0.3.8/)
-automatically for single-partition reads, panel health, Wi-Fi results and
-MQTT disconnect reporting. ArmME 0.4.0 uses SDK 0.3.6.
+Home Assistant installs [pyfskelec 0.3.9](https://pypi.org/project/pyfskelec/0.3.9/)
+automatically for partition-specific zone assignments and verified Stay 1
+arming. The published ArmME 0.4.0 release uses SDK 0.3.6.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
 and sign in with your ArmME account. Check the transport and device ID
 on both the panel list and the code prompt, especially if several devices
-share a name. For MQTT, follow [ArmME MQTT](#armme-mqtt). For HTTPS, enter
+share a name. For HTTPS panels the list also shows the panel model or
+device type when ArmME supplies one. This uses account metadata, not a
+login to each panel. For MQTT, follow [ArmME MQTT](#armme-mqtt). For HTTPS, enter
 the numeric panel code (including leading zeroes) and choose the partition whose zones
 you want to monitor. The first poll checks panel access. Configure each
 panel only once.
@@ -146,8 +148,9 @@ select the partition again. Missing labels fall back to numbers.
 ArmME reads only the primary and any accessible additional partitions you
 select. Each uses its existing session for alarm status and zones. Selecting
 partition 7 does not create partitions 1–6. These panels are **monitoring
-only**, even if Read-only mode is off. There is no second attempt using a
-different route after a failed read. The diagnostic download shows the two
+only by default**. Turning off Read-only mode alone does not enable commands.
+You can opt in to **Allow only Arm home (Stay 1)** below. There is no retry
+on a different route after a failed read. The diagnostic download shows the two
 capability flags and `poll_health.last_partition_read` (`single` or `bulk`)
 without the panel code or request path.
 
@@ -157,6 +160,20 @@ loses access to the primary, monitoring pauses for the whole entry, including
 additional partitions. ArmME rechecks access on the first poll at or after
 five minutes and resumes automatically once access returns. Between checks
 it uses the last verified assignments.
+
+**Zones shared across partitions:** Some panels return the same list of zones
+for every partition. If the panel supports `ZonePartitionStatus`, ArmME checks
+zone membership in each monitored partition's existing HTTPS session at
+discovery and on access rechecks (normally every 15 minutes). It does not
+compare names or activity to guess which zones belong together.
+
+- A confirmed exclusion suppresses that partition's zone sensors and, on
+  the primary, its bypass switch. Existing entities become unavailable rather
+  than being deleted or renumbered. Check automations using those entities.
+- A shared zone keeps its separate IDs on both partitions. If assignments
+  are missing or inconclusive, ArmME keeps reporting the affected rows.
+- A session recovery probe skips the assignment request. On supported
+  panels, zone discovery resumes with the next normal poll.
 
 Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**:
 
@@ -179,6 +196,12 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   entire entry. It also applies to automations and the stay-profile action.
   It does not cancel a command already in progress. Monitoring still opens
   sessions using the saved code. This option is also available during setup.
+- **Allow only Arm home (Stay 1)** is off by default. To use it, enable it
+  and turn off **Read-only mode**. You can also do this during setup.
+  Read-only always takes precedence. On supported HTTPS panels this option
+  allows only Stay profile 1, including in automations. It also restricts
+  panels with bulk status. Disarm, bypass, Away, Night and other profiles
+  are blocked. **Make sure you can disarm using the keypad or ArmME app.**
 - **Confirmed session timeout** defaults to **Manual recovery**.
   Choose **30 seconds** or a longer timeout only if you know the maximum
   session lifetime for this panel. See [Session recovery](#session-recovery).
@@ -340,6 +363,10 @@ access check.
   successful read and a row in the final partition status. A failed poll never
   counts cached rows as reporting. The access countdown is when a check becomes due
   on a normal poll, not a scheduled poll or authorization to send a command.
+- **Duplicate or missing zones:** Check `zone_assignments`. It counts
+  reporting partitions checked and lookups that were unavailable, plus
+  included, excluded and unknown zone rows. A shared zone counts once per
+  partition. The download contains no assignment lists.
 - **Missing entities:** Choose **Download diagnostics** on the **device** for
   an additional `entity_summary` by platform. It distinguishes disabled
   entities from those not loaded (no state or a restored placeholder), unknown
@@ -358,8 +385,8 @@ system details and may include device names or internal IDs outside ArmME's data
   it does not send the panel code or command for that action. If labels
   changed, controls remain unavailable until metadata refreshes, even if you
   cancel Configure. Entity IDs stay the same.
-- Losing access to one partition doesn't block a command on another
-  assigned partition. The next command still verifies its own target.
+- Each command verifies its own target. On panels with individual status,
+  access to the primary is also required to arm another partition.
   When ArmME reports that an additional monitored partition is no longer
   assigned, its zone sensors become unavailable and polling skips it.
   After a command detects an assignment change, the next poll rechecks
@@ -374,6 +401,14 @@ system details and may include device names or internal IDs outside ArmME's data
   support and current state before writing. It skips an already satisfied
   request. If the panel state prevents arming, Home Assistant updates the
   status without retrying the command.
+- For individual status, check `capabilities.stay` and
+  `capabilities.stay_profiles` in diagnostics. The panel must report
+  `StayArm` and at least one profile; the profile count alone is not enough.
+  The SDK reads the selected partition before arming and requires explicit
+  readiness, alarm and mode information. After a write it checks the same
+  partition immediately and up to four more times (five seconds apart during
+  exit delay, one second otherwise). No other partition is updated by that
+  command. Disarm and bypass are never enabled on this route.
 - If no action code is supplied, the integration uses the configured panel
   code. Bypass switches use that stored code too. Restrict access to these
   entities and protect your Home Assistant configuration and backups.

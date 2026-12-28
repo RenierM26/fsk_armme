@@ -24,13 +24,42 @@ from .const import (
     DOMAIN,
     PLATFORMS,
 )
-from .coordinator import ArmmeConfigEntry
+from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .health import setup_reason
 from .mqtt import MqttEntry, is_mqtt
 from .session_recovery import blocked_reason, session_wait_seconds, timeout_seconds
 
 # Core can append Repairs to the file separately from the integration data.
 ISSUE_KEYS_TO_REDACT = {"entry"}
+
+
+def _assignment_counts(coordinator: ArmmeDataUpdateCoordinator) -> dict[str, int]:
+    """Count only authoritative live rows, never names, numbers or activity."""
+    counts = {
+        "checked": 0,
+        "unavailable": 0,
+        "included": 0,
+        "excluded": 0,
+        "unknown": 0,
+    }
+    if not coordinator.last_update_success:
+        return counts
+    for target, rows in {
+        coordinator.partition: coordinator.data.zones,
+        **coordinator.extra_zones,
+    }.items():
+        if coordinator.partition_status(target) is None:
+            continue
+        if target in coordinator.zone_assignments:
+            counts["checked"] += 1
+            if coordinator.zone_assignments[target] is None:
+                counts["unavailable"] += 1
+        for number in range(1, len(rows) + 1):
+            member = coordinator.zone_membership(number, target)
+            counts[
+                "unknown" if member is None else "included" if member else "excluded"
+            ] += 1
+    return counts
 
 
 def _time(value: datetime | None) -> str | None:
@@ -166,14 +195,15 @@ async def async_get_config_entry_diagnostics(
         else None,
         "communicator_seconds": coordinator.communicator_seconds,
         "read_only": coordinator.read_only,
+        "stay_only": coordinator.stay_only,
+        "zone_assignments": _assignment_counts(coordinator),
         "extra_partition_count": len(coordinator.extra_partitions),
         "bypass": {
             "blocked_reason": coordinator.bypass_blocked_reason,
             "reported_zones": len(coordinator.data.zones),
-            "controllable_zones": (
-                0
-                if coordinator.bypass_blocked_reason
-                else min(len(coordinator.data.zones), capability.zones)
+            "controllable_zones": sum(
+                coordinator.can_bypass(number)
+                for number in range(1, len(snapshot.zones) + 1)
             ),
         },
         "capabilities": {

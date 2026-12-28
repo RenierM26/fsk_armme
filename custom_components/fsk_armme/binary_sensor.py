@@ -90,6 +90,8 @@ async def async_setup_entry(
             else coordinator.extra_zones[partition]
         )
         for number, row in enumerate(rows, 1):
+            if coordinator.zone_membership(number, partition) is False:
+                continue
             fields: tuple[str, ...] = (*_ZONE_FIELDS, *_ZONE_DETAILS)
             # Missing primary rows temporarily disable switches, not write support.
             if partition is not None or (

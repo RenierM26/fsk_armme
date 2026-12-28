@@ -72,7 +72,11 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
         """Advertise current modes and access, including after rediscovery."""
         cap = self.coordinator.capability
         features = AlarmControlPanelEntityFeature(0)
-        if self.coordinator.can_control(self._number) and cap.partition_all_status:
+        if not self.coordinator.can_control(self._number):
+            return features
+        if self.coordinator.stay_only:
+            return AlarmControlPanelEntityFeature.ARM_HOME
+        if cap.partition_all_status:
             if cap.away_arm:
                 features |= AlarmControlPanelEntityFeature.ARM_AWAY
             if cap.stay_arm and cap.stay_arms >= 1:

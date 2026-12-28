@@ -17,7 +17,11 @@
           "device_id": "Alarm panel",
           "panel_code": "Panel code",
           "partition": "Primary partition",
-          "read_only": "Read-only mode"
+          "read_only": "Read-only mode",
+          "stay_only": "Allow only Arm home (Stay 1)"
+        },
+        "data_description": {
+          "stay_only": "Allows only Stay profile 1 on supported partitions, including panels with individual status. Blocks disarm, bypass and all other modes. Read-only mode overrides this option."
         }
       },
       "reauth_confirm": {
@@ -87,6 +91,7 @@
           "partition": "Primary partition for existing zones and bypass switches",
           "update_interval": "Polling interval (seconds)",
           "read_only": "Read-only mode",
+          "stay_only": "Allow only Arm home (Stay 1)",
           "session_timeout": "Confirmed session timeout",
           "communicator_interval": "Communicator refresh interval (seconds)",
           "wifi_diagnostics": "Wi-Fi diagnostics",
@@ -94,6 +99,7 @@
         },
         "data_description": {
           "read_only": "Block all arm, disarm and bypass commands. Monitoring still uses your saved panel code.",
+          "stay_only": "Allows only Stay profile 1 on supported partitions, including panels with individual status. Blocks disarm, bypass and all other modes. Read-only mode overrides this option.",
           "session_timeout": "Choose 30 seconds only if that expiry is confirmed for your panel. Custom numbers are whole minutes (5–1440). After the wait, Home Assistant uses the saved code to check status, never to repeat a command. If unsure, keep manual recovery.",
           "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
           "wifi_diagnostics": "Check the router and server link every five minutes. Signal bars require a scan every fifteen minutes. Address modes can store the local IP address, gateway and subnet mask in Home Assistant history.",
@@ -476,6 +482,9 @@
     },
     "read_only": {
       "message": "Read-only mode is enabled. ArmME control commands are disabled."
+    },
+    "stay_only": {
+      "message": "Only Arm home (Stay profile 1) is allowed for this entry."
     },
     "invalid_profile": {
       "message": "Choose a stay profile supported by this panel."

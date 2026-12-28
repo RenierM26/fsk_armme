@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Use [pyfskelec 0.3.9](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.9)
+  to check zone membership on supported HTTPS panels in existing sessions
+  ([#19](https://github.com/RenierM26/fsk_armme/issues/19)). Suppress confirmed
+  exclusions without renumbering zones. Shared and unknown rows are retained.
+  Old excluded entities become unavailable; review automations using them.
+  Add assignment counts to diagnostics and show available model information
+  in the HTTPS setup list. Keep your existing entry.
+- Add **Allow only Arm home (Stay 1)** to HTTPS setup and options. Individual
+  status panels remain monitoring-only unless explicitly enabled and supported.
+  On bulk panels this option restricts controls to Stay 1. Read-only wins.
+  Disarm and bypass are blocked in Stay-only mode. No command is retried.
+
 - Show monitoring mode, the latest failure reason and outage timing in
   [Monitoring status](README.md#monitoring-health). Add setup, session wait
   and HTTPS partition coverage details to support downloads. Device downloads
@@ -10,8 +22,8 @@
 - Use the [SDK single-partition reader](https://github.com/RenierM26/pyfskelec/pull/42)
   on HTTPS panels without bulk status that advertise individual status
   ([#19](https://github.com/RenierM26/fsk_armme/issues/19)). Monitor the
-  configured primary and accessible extras by their actual numbers. This
-  adds no controls or extra sessions. The diagnostic download includes the
+  configured primary and accessible extras by their actual numbers. The
+  diagnostic download includes the
   advertised status flags and the last successful read route.
 - Recheck primary access on the single-partition route after 15 minutes,
   even without extra partitions. A denied primary stops the whole batch
@@ -26,9 +38,8 @@
 - Expand diagnostic downloads with local timing, software versions, recovery
   and cache information without credentials, device identifiers, addresses,
   Wi-Fi network names or alarm activity.
-- Update to [pyfskelec 0.3.8](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.8)
-  for individual partition reads, panel diagnostics and the MQTT disconnect
-  fix that prevents an automatic PIN retry during reload.
+- Include the [SDK 0.3.8](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.8)
+  MQTT disconnect fix that prevents an automatic PIN retry during reload.
 - Add [read-only cloud MQTT monitoring](README.md#armme-mqtt) for explicitly
   non-REST devices. The default requires no panel code. Opt in to panel
   monitoring for partition states and panel-wide zone activity. A failed
