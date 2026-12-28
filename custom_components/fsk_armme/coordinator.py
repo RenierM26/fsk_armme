@@ -114,8 +114,12 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self.communicator_seconds = int(
             entry.options.get(CONF_COM_INTERVAL, COMMUNICATOR_INTERVAL.total_seconds())
         )
-        self.wifi = WifiPolling(entry.options.get(CONF_WIFI, "off"))
-        self._transport = PanelTransport(hass)
+        self.wifi = WifiPolling(
+            hass, entry.entry_id, entry.options.get(CONF_WIFI, "off")
+        )
+        self._transport = PanelTransport(
+            hass, self.wifi.scan_sent if self.wifi.scans_enabled else None
+        )
         self._needs_rediscovery = False
         self._refresh_access_at: float | None = None
         self.extra_partitions: tuple[int, ...] = ()
@@ -125,14 +129,24 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self._closing = False
         self._entity_labels: tuple[object, ...] | None = None
         self._last_published: (
-            tuple[bool, MonitoringSnapshot | None, dict[int, tuple[ZoneStatus, ...]]]
+            tuple[
+                bool,
+                MonitoringSnapshot | None,
+                dict[int, tuple[ZoneStatus, ...]],
+                int | None,
+            ]
             | None
         ) = None
 
     @callback
     def async_update_listeners(self) -> None:
         """Compare with what listeners actually saw, including command errors."""
-        current = (self.last_update_success, self.data, self.extra_zones)
+        current = (
+            self.last_update_success,
+            self.data,
+            self.extra_zones,
+            self.wifi.signal_bars,
+        )
         if current == self._last_published:
             return
         self._last_published = current
@@ -309,6 +323,32 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         elif isinstance(err.__cause__, PanelOpenRejectedError):
             self._record_open_rejection(pin)
 
+    async def _read_primary(self, pin: str) -> MonitoringSnapshot:
+        """Publish Wi-Fi readings only after a normal poll has confirmed Close."""
+        if (
+            self._recovering
+            or self._entry_data.get(CONF_PENDING_ASSIGNMENT)
+            or self.entry.options is not self._entry_options
+            or self.wifi.mode == "off"
+        ):
+            primary = await self.client.read_snapshot(
+                self.device, pin, partition=self.partition
+            )
+        else:
+            requested = self.wifi.due()
+            primary = await self.client.read_snapshot(
+                self.device, pin, partition=self.partition, wifi=requested
+            )
+            primary = self.wifi.apply(primary, requested)
+        if self._recovering and not primary.partition_available:
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="unavailable",
+            )
+        if self._recovering or self._entry_data.get(CONF_PENDING_ASSIGNMENT):
+            self._confirm_setup()
+        return primary
+
     async def _read_snapshot(self) -> MonitoringSnapshot:
         """Check SDK cleanup only for the task that acquired the transaction."""
         async with self._transaction:
@@ -378,28 +418,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                             # Do not combine rows from different access scopes.
                             raise UpdateFailed("Monitored partitions changed")
                 # Read primary last so controls use the latest full panel report.
-                if (
-                    self._recovering
-                    or self._entry_data.get(CONF_PENDING_ASSIGNMENT)
-                    or self.entry.options is not self._entry_options
-                    or self.wifi.mode == "off"
-                ):
-                    primary = await self.client.read_snapshot(
-                        self.device, pin, partition=self.partition
-                    )
-                else:
-                    requested = self.wifi.due()
-                    primary = await self.client.read_snapshot(
-                        self.device, pin, partition=self.partition, wifi=requested
-                    )
-                    primary = self.wifi.apply(primary, requested)
-                if self._recovering and not primary.partition_available:
-                    raise UpdateFailed(
-                        translation_domain=DOMAIN,
-                        translation_key="unavailable",
-                    )
-                if self._recovering or self._entry_data.get(CONF_PENDING_ASSIGNMENT):
-                    self._confirm_setup()
+                primary = await self._read_primary(pin)
                 self.extra_zones = extra
                 self._schedule_access_recheck(primary)
                 self._check_entity_labels()

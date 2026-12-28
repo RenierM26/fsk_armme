@@ -87,12 +87,6 @@ _ACTIVE_PATH = ArmmeSensorDescription(
     options=["wifi"],
     value=lambda data: data.wifi.active_path if data.wifi else None,
 )
-_WIFI_SIGNAL = ArmmeSensorDescription(
-    key="wifi_signal",
-    translation_key="wifi_signal",
-    native_unit_of_measurement="bars",
-    value=lambda data: data.wifi.signal_bars if data.wifi else None,
-)
 
 
 _NETWORK = (
@@ -129,8 +123,14 @@ async def async_setup_entry(
         sensors.append(ArmmeSensor(coordinator, _ACTIVE_PATH))
     if coordinator.wifi.mode in ("network", "full"):
         sensors.extend(ArmmeSensor(coordinator, item) for item in _NETWORK)
-    if coordinator.wifi.mode in ("signal", "full"):
-        sensors.append(ArmmeSensor(coordinator, _WIFI_SIGNAL))
+    if coordinator.wifi.scans_enabled:
+        signal = ArmmeSensorDescription(
+            key="wifi_signal",
+            translation_key="wifi_signal",
+            native_unit_of_measurement="bars",
+            value=lambda _: coordinator.wifi.signal_bars,
+        )
+        sensors.append(ArmmeSensor(coordinator, signal))
     async_add_entities(sensors)
 
 

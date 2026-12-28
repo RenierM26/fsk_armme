@@ -52,7 +52,7 @@
         }
       },
       "mqtt_device": {
-        "title": "Monitor {device} over ArmME MQTT",
+        "title": "Monitor {device}",
         "description": "Read-only monitoring via ArmME’s cloud broker. Leave the code blank for communicator diagnostics only. Entering a code starts a panel session and resends the code about every 170 seconds for partition and zone updates. No controls are enabled. The optional SIM suffix can appear in history.",
         "data": {
           "panel_code": "Panel code for live panel monitoring (optional)",

@@ -1,13 +1,14 @@
 """ArmME's own WSS push feed. Never translate a saved HTTPS entry into MQTT."""
 
 import asyncio
+from collections import Counter
 from collections.abc import Mapping
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta
 import logging
 from threading import Event, Thread
-from typing import Any, TypeIs
+from typing import Any, Literal, TypeIs
 
 from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary, valid_panel_code
 from pyfskelec.async_client import AsyncArmMEClient
@@ -46,6 +47,7 @@ _LOGGER = logging.getLogger(__name__)
 _ACCESS_INTERVAL = timedelta(seconds=120)
 _RECONNECT_DELAY = 30
 type MqttEntry = ConfigEntry[MqttCoordinator]
+type _Exit = Literal["stopped", "lost", "failed"]
 
 
 def is_mqtt(entry: ArmmeConfigEntry | MqttEntry) -> TypeIs[MqttEntry]:
@@ -91,6 +93,9 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         self._stop = Event()
         self._worker = Thread(target=self._watch, name="ArmME MQTT", daemon=True)
         self._ready = asyncio.Event()
+        self._finished = asyncio.Event()
+        self._started = False
+        self._retry_setup = False
         self._received = False
         self._checking = False
         self._code: str | None = self._bound.get(CONF_PANEL_CODE)
@@ -133,12 +138,12 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         self.entry.async_on_unload(
             self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._shutdown)
         )
-        self.entry.async_on_unload(self.async_drain)
         self._worker.start()
+        self.entry.async_on_unload(self.async_drain)
         try:
             await self._ready.wait()
-            if self._stop.is_set() or self.entry.data is not self._bound:
-                raise _failure()
+            self._check_start()
+            self._started = True
             # Recheck account access independently of incoming status changes.
             self.entry.async_on_unload(
                 async_track_time_interval(
@@ -153,6 +158,17 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             raise
         async_clear_block(self.hass, self.entry)
 
+    def _check_start(self) -> None:
+        """Classify the first reading and any worker exit already seen by Core."""
+        if self.entry.data is not self._bound or self.hass.is_stopping:
+            raise _failure()
+        if self._retry_setup:
+            raise ConfigEntryNotReady(
+                "ArmME MQTT connection lost", retry_after=_RECONNECT_DELAY
+            )
+        if self._stop.is_set():
+            raise _failure()
+
     async def _check_access(self, _: datetime) -> None:
         if self._stop.is_set() or self._checking:
             return
@@ -160,42 +176,55 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         try:
             current = await self._resolve()
             if (
-                current.partition_access != self.device.partition_access
+                Counter(current.partition_access)
+                != Counter(self.device.partition_access)
                 or current.device_type_id != self.device.device_type_id
             ):
                 self._ended(False)
         except ArmMEAuthError, ArmMERequestError, ConfigEntryError:
-            self._ended(False)
+            if not self._stop.is_set():
+                self._ended(False)
         finally:
             self._checking = False
 
     def _watch(self) -> None:
         """Only this thread consumes and closes the blocking SDK iterator."""
-        lost = False
+        # Even exceptions raised during SDK cleanup must be terminal. Do not
+        # let the thread log raw SDK or Paho errors, topics or credentials.
+        outcome: _Exit = "failed"
         try:
-            with closing(
-                watch_armme_panel(
-                    self.device,
-                    email=self._bound[CONF_USERNAME],
-                    password=self._bound[CONF_PASSWORD],
-                    panel_code=self._code,
-                    include_sim_suffix=self.include_suffix,
-                    stop_event=self._stop,
-                )
-            ) as stream:
-                for update in stream:
-                    if update.snapshot is None:
-                        lost = True
-                        break
-                    if self._stop.is_set():
-                        return
-                    self.hass.loop.call_soon_threadsafe(self._receive, update.snapshot)
-        except Exception:
-            # Never log an SDK or Paho exception, payload, topic, PIN or account.
-            # Even an unexpected worker exit must invalidate the observations.
-            lost = False
+            with suppress(Exception):
+                outcome = self._consume()
         finally:
-            self.hass.loop.call_soon_threadsafe(self._ended, lost)
+            self.hass.loop.call_soon_threadsafe(self._worker_ended, outcome)
+
+    def _consume(self) -> _Exit:
+        """Only a normal end requested by Core counts as intentional shutdown."""
+        with closing(
+            watch_armme_panel(
+                self.device,
+                email=self._bound[CONF_USERNAME],
+                password=self._bound[CONF_PASSWORD],
+                panel_code=self._code,
+                include_sim_suffix=self.include_suffix,
+                stop_event=self._stop,
+            )
+        ) as stream:
+            for update in stream:
+                if update.snapshot is None:
+                    return "lost"
+                if self._stop.is_set():
+                    return "stopped"
+                self.hass.loop.call_soon_threadsafe(self._receive, update.snapshot)
+        return "stopped" if self._stop.is_set() else "failed"
+
+    @callback
+    def _worker_ended(self, outcome: _Exit) -> None:
+        try:
+            if outcome != "stopped":
+                self._ended(outcome == "lost")
+        finally:
+            self._finished.set()
 
     @callback
     def _receive(self, snapshot: ArmMEMqttSnapshot) -> None:
@@ -226,21 +255,25 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
 
     @callback
     def _ended(self, lost: bool) -> None:
-        if self._stop.is_set():
-            return
+        stopping = self._stop.is_set() or self.hass.is_stopping
         self._stop.set()
         self._ready.set()
-        if self._received:
+        if self._received and not stopping:
             self.async_set_update_error(UpdateFailed("ArmME MQTT monitoring stopped"))
-        if self.entry.data is not self._bound or self.hass.is_stopping:
+        if self.entry.data is not self._bound:
             return
         if self._code is not None:
             # A refused PIN or lost session must not be replayed by a reload.
             self.hass.config_entries.async_update_entry(
                 self.entry, data={**self._bound, CONF_MQTT_BLOCK: True}
             )
+        elif stopping:
+            return
         elif lost and self._received:
-            # A cleanly identified network loss may reconnect without a PIN.
+            if not self._started:
+                # Core tears down entry timers when setup fails. Let it retry.
+                self._retry_setup = True
+                return
             self.entry.async_on_unload(
                 async_call_later(self.hass, _RECONNECT_DELAY, self._reconnect)
             )
@@ -264,5 +297,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         """Do not let a previous connection race a reload or leave Paho running."""
         self._stop.set()
         self._ready.set()
+        # Joining alone does not guarantee the loop processed the exit callback.
+        await self._finished.wait()
         if self._worker.is_alive():
             await self.hass.async_add_executor_job(self._worker.join)

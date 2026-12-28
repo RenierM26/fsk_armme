@@ -24,6 +24,7 @@ from .session_recovery import (
     async_retry_after,
     blocked_reason,
 )
+from .wifi import clear_scan_deadline
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -91,7 +92,8 @@ async def async_setup_entry(
 async def async_remove_entry(
     hass: HomeAssistant, entry: ArmmeConfigEntry | MqttEntry
 ) -> None:
-    """Discard the wait and notice when the user removes the panel."""
+    """Discard the wait, scan deadline and notice when the user removes the panel."""
+    clear_scan_deadline(hass, entry.entry_id)
     async_clear_block(hass, entry)
 
 

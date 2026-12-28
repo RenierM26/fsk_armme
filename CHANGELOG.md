@@ -8,17 +8,21 @@
   non-REST devices. The default requires no panel code. Opt in to panel
   monitoring for partition states and panel-wide zone activity. A failed
   PIN session blocks unattended reconnect until reconfigured.
+- Show the transport and device ID before requesting a panel code. Handle
+  MQTT shutdown during reload and reconnect after a first communicator-only
+  reading. Reordering unchanged partition assignments does not interrupt monitoring.
 - Report cellular and Wi-Fi link data and firmware from MQTT. The optional
   masked SIM suffix is off by default. Never infer an active SIM.
 - Add opt-in local IPv4, gateway and netmask sensors to HTTPS monitoring,
   with or without signal scans. Addresses and SIM suffixes can be recorded
   in Home Assistant history when enabled.
-
 - Add optional [Wi-Fi diagnostics](README.md#monitoring-options). **Status only**
   distinguishes router and server connections, reports Wi-Fi as the indicated
   path only with a confirmed server link, and shows Wi-Fi support, Wi-Fi
   enabled and Sigfox enabled. **Status and signal bars** also scans for the
   configured network. Missing readings do not imply cellular failover.
+- Keep the 15-minute scan limit across entry reloads and failed session
+  closures. Keep unexpired bars when status expires during a normal poll.
 - No upgrade steps. Diagnostics default to **Off**. Existing entity IDs,
   automations, permissions, commands and recovery are unchanged. Enabling
   diagnostics adds requests inside normal primary polls, not extra sessions.

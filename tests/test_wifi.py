@@ -201,6 +201,7 @@ async def test_wifi_skips_recovery_and_controls(
     panel.fail["Close"] = (503, {})
     await entry.runtime_data.async_refresh()
     assert entry.data[CONF_SESSION_UNCONFIRMED]
+    assert panel.calls.copy()["Scan"] == 1
     del panel.fail["Close"]
     panel.calls.clear()
     await radio.advance(hass, 30)
@@ -210,7 +211,17 @@ async def test_wifi_skips_recovery_and_controls(
     assert recovered["Open"] == recovered["Close"] == 1 and not recovered["AwayArm"]
     assert reading(hass, "active_path") == "unavailable"
     await entry.runtime_data.async_refresh()
-    assert reading(hass, "active_path") == "wifi" and panel.calls["Scan"] == 1
+    assert reading(hass, "active_path") == "wifi" and not panel.calls.copy()["Scan"]
+    assert reading(hass, "wifi_signal") == "unavailable"
+    # Refresh status at 600 s so it and the scan are both due at exactly 900 s.
+    radio.now += 570
+    await entry.runtime_data.async_refresh()
+    radio.now += 299
+    await entry.runtime_data.async_refresh()
+    assert not panel.calls.copy()["Scan"]
+    radio.now += 1
+    await entry.runtime_data.async_refresh()
+    assert panel.calls["Scan"] == 1 and reading(hass, "wifi_signal") == "2"
 
 
 async def test_no_wifi_publication_before_close(
@@ -276,3 +287,107 @@ async def test_wifi_addresses_follow_status_not_scans(
     radio.now += 600
     await entry.runtime_data.async_refresh()
     assert panel.calls["Scan"] == (2 if mode == "full" else 0)
+
+
+@pytest.mark.parametrize("mode", ["signal", "full"])
+async def test_wifi_reload_preserves_scan_limit(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    radio: RecoveryClock,
+    mode: str,
+) -> None:
+    """A new coordinator must honor the previous scan, without restoring readings."""
+    await configure(hass, entry, wifi_diagnostics=mode)
+    assert panel.calls.copy()["Scan"] == 1
+    previous = entry.runtime_data
+    radio.now += 1
+    await configure(hass, entry, read_only=True)
+    assert entry.runtime_data is not previous
+    assert panel.calls.copy()["Scan"] == 1
+    assert reading(hass, "wifi_signal") == "unavailable"
+    assert reading(hass, "active_path") == "wifi"
+    radio.now += 599
+    await entry.runtime_data.async_refresh()
+    radio.now += 299
+    await entry.runtime_data.async_refresh()
+    assert panel.calls.copy()["Scan"] == 1
+    radio.now += 1
+    await entry.runtime_data.async_refresh()
+    assert panel.calls["Scan"] == 2
+    assert reading(hass, "wifi_signal") == "2"
+
+
+@pytest.mark.parametrize("status_ok", [True, False])
+async def test_wifi_status_boundary_preserves_bars(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    radio: RecoveryClock,
+    status_ok: bool,
+) -> None:
+    """Expiry during a poll without diagnostics is not a failed Wi-Fi refresh."""
+    await configure(hass, entry, wifi_diagnostics="signal")
+    radio.now += 299
+    panel.pause = "Close"
+    poll = asyncio.create_task(entry.runtime_data.async_refresh())
+    try:
+        await asyncio.wait_for(panel.started.wait(), timeout=2)
+        radio.now += 2
+    finally:
+        panel.resume.set()
+        await poll
+    assert reading(hass, "active_path") == "unavailable"
+    assert reading(hass, "wifi_signal") == "2"
+    if not status_ok:
+        panel.fail["ConnectionStatus"] = (503, {})
+    await entry.runtime_data.async_refresh()
+    assert panel.calls["Scan"] == 1 and panel.calls["ConnectionStatus"] == 2
+    assert reading(hass, "active_path") == ("wifi" if status_ok else "unavailable")
+    assert reading(hass, "wifi_signal") == ("2" if status_ok else "unavailable")
+
+
+@pytest.mark.parametrize("endpoint", ["ComSettingsStatus", "ConnectionStatus"])
+async def test_wifi_failed_status_discards_signal(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    radio: RecoveryClock,
+    endpoint: str,
+) -> None:
+    """An actual failed status refresh cannot resurrect a previous signal reading."""
+    await configure(hass, entry, wifi_diagnostics="signal")
+    good = panel.fail[endpoint]
+    panel.fail[endpoint] = (503, {})
+    radio.now += 300
+    await entry.runtime_data.async_refresh()
+    assert reading(hass, "wifi_signal") == "unavailable"
+    panel.fail[endpoint] = good
+    radio.now += 300
+    await entry.runtime_data.async_refresh()
+    assert reading(hass, "active_path") == "wifi"
+    assert reading(hass, "wifi_signal") == "unavailable"
+    assert panel.calls["Scan"] == 1
+
+
+@pytest.mark.parametrize("endpoint", ["ConnectionStatus", "GetSettings", "Scan"])
+async def test_wifi_only_dispatched_scans_count(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    radio: RecoveryClock,
+    endpoint: str,
+) -> None:
+    """Throttle even failed scans, but not attempts skipped by the SDK."""
+    good = panel.fail[endpoint]
+    panel.fail[endpoint] = (503, {})
+    await configure(hass, entry, wifi_diagnostics="signal")
+    assert panel.calls.copy()["Scan"] == (1 if endpoint == "Scan" else 0)
+    assert reading(hass, "wifi_signal") == "unavailable"
+    panel.fail[endpoint] = good
+    radio.now += 300
+    await entry.runtime_data.async_refresh()
+    assert panel.calls.copy()["Scan"] == 1
+    assert reading(hass, "wifi_signal") == (
+        "unavailable" if endpoint == "Scan" else "2"
+    )

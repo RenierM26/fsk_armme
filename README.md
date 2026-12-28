@@ -70,9 +70,10 @@ MQTT support. Release 0.4.0 uses SDK 0.3.6. No manual SDK update is needed.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
-and sign in with your ArmME account. Select the device. For a device
-marked as MQTT, follow [ArmME MQTT](#armme-mqtt). For HTTPS, enter its numeric
-panel code (including leading zeroes) and choose the partition whose zones
+and sign in with your ArmME account. Check the transport and device ID
+on both the panel list and the code prompt, especially if several devices
+share a name. For MQTT, follow [ArmME MQTT](#armme-mqtt). For HTTPS, enter
+the numeric panel code (including leading zeroes) and choose the partition whose zones
 you want to monitor. The first poll checks panel access. Configure each
 panel only once.
 
@@ -117,10 +118,12 @@ never published. A suffix is neither a unique identifier nor a slot number.
 
 A disconnect makes the entities unavailable. A connection lost after the
 first **communicator-only** reading can restart after 30 seconds with fresh
-discovery and an empty cache. Startup failures and refusals stop monitoring.
-Access is rechecked every two minutes. A failed check or changed assignment
-also stops monitoring. If a panel code was used, automatic reconnect is
-blocked after an unexpected stop. Check that the session ended, then use
+discovery and an empty cache, even if the connection drops during setup.
+Broker failures before the first reading and refusals stop monitoring.
+Access is rechecked every two minutes. A failed check or a changed partition
+or role stops monitoring; a different order of the same assignments does not.
+If a panel code was used, automatic reconnect is blocked after an unexpected
+stop. Check that the session ended, then use
 **Reconfigure** to enter credentials again. Leaving the code blank switches
 to communicator-only monitoring. This is separate from HTTPS session recovery.
 
@@ -171,8 +174,11 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   and the server link on the first normal primary poll and then at most
   every five minutes. It also shows whether Sigfox is enabled when the
   panel reports it. **Status and signal bars (includes scan)** also asks
-  the panel to scan at most every 15 minutes. These intervals are separate
-  from the communicator cache. A slower polling interval delays readings.
+  the panel to scan at most every 15 minutes. The interval starts when a scan
+  is sent, even if the scan or session close fails. Reloading the entry or
+  changing options does not reset it. Skipped scans do not count. These
+  intervals are separate from the communicator cache. A slower polling
+  interval delays readings.
   **Status and IP details** adds the local IPv4 address, gateway and
   subnet mask without a scan. **Status, IP details and signal bars** adds
   both on their separate schedules. Address sensors can appear in history;
@@ -186,8 +192,12 @@ route. If the link cannot be confirmed, the sensor is unavailable rather than
 guessing which radio or SIM is in use.
 
 **Wi-Fi signal** shows the configured network's strength in bars (up to four),
-not a percentage or dBm. Network names and scan results are not saved. Missing
-or expired readings are unavailable, not zero.
+not a percentage or dBm. A signal reading lasts up to 15 minutes independently
+of the five-minute status refresh. A failed router check clears it sooner.
+Readings are published only after the session closes successfully. Reloading
+clears the readings, so bars may be unavailable until the next allowed scan.
+Network names and scan results are not saved. Missing or expired readings
+are unavailable, not zero.
 
 Before changing the primary partition or adding a monitored partition,
 ArmME verifies panel identity, current capacity, partition access and

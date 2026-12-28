@@ -80,6 +80,12 @@ _MAX_CHOICES = 256
 _NO_SESSION = object()
 
 
+def _device_label(device: DeviceSummary) -> str:
+    """Identify the destination without adding its serial to the entry title."""
+    transport = "MQTT" if device.is_rest is False else "HTTPS"
+    return f"{device.name or 'ArmME'} ({transport} · ID {device.device_id})"
+
+
 def _partition_choices(count: int, names: Mapping[str, str]) -> list[SelectOptionDict]:
     if not 0 < count <= _MAX_CHOICES:
         return []
@@ -236,10 +242,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         """Resolve the panel before building its partition list."""
         if user_input is not None:
             return await self._prepare_device(user_input[CONF_DEVICE_ID])
-        devices = {
-            key: device.name or device.serial_no or f"Device {key}"
-            for key, device in self._devices.items()
-        }
+        devices = {key: _device_label(device) for key, device in self._devices.items()}
         return self.async_show_form(
             step_id="select_panel",
             data_schema=probatio.Schema(
@@ -315,7 +318,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
         return self.async_show_form(
             step_id="mqtt_device",
-            description_placeholders={"device": title},
+            description_placeholders={"device": _device_label(device)},
             data_schema=probatio.Schema(
                 {
                     probatio.Optional(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
@@ -431,7 +434,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=probatio.Schema(
                 {
                     probatio.Required(CONF_DEVICE_ID, default=selected): probatio.In(
-                        {selected: title}
+                        {selected: _device_label(device)}
                     ),
                     probatio.Required(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
                     probatio.Required(
@@ -689,6 +692,13 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     }
                 ),
             )
+        return await self._async_https_options(user_input)
+
+    async def _async_https_options(
+        self, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        """Validate the selected partitions, polling and diagnostic options."""
+        entry = self.config_entry
         current = configured_partition(entry)
         partition = current
         seconds = entry.options.get(CONF_UPDATE_INTERVAL, _DEFAULT_SECONDS)

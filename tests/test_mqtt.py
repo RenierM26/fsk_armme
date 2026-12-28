@@ -2,11 +2,11 @@
 
 import asyncio
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from queue import Empty, Queue
 from threading import get_ident
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from paho.mqtt import client as paho
 import pytest
@@ -26,6 +26,7 @@ from homeassistant.helpers import entity_registry as er, issue_registry as ir
 
 from .conftest import DEVICE, USER, Panel, require_state
 from .test_config_flow import user_flow
+from .test_partition_options import fields
 
 _SERIAL = "00098765"
 _PANEL = {"panel_code": "001234"}
@@ -435,3 +436,146 @@ async def test_mqtt_no_pin_retry_when_stream_rejects_renewal(
     assert len(broker.clients) == 1
     assert not panel.posts
     assert broker.clients[0].publish.call_count == 3
+
+
+async def test_mqtt_drain_during_terminal_disconnect(
+    hass: HomeAssistant, broker: Broker
+) -> None:
+    """A terminal worker result must reach Core before an options reload completes."""
+    broker.messages.put(("Panel", _PST))
+    entry = await enroll(hass, **_PANEL)
+    options = hass.config_entries.options
+    form = await options.async_init(entry.entry_id)
+    (client,) = broker.clients
+    stopping = entry.runtime_data._stop
+    disconnecting = asyncio.Event()
+
+    def disconnect() -> None:
+        hass.loop.call_soon_threadsafe(disconnecting.set)
+        if not stopping.wait(5):
+            raise TimeoutError
+
+    client.disconnect.side_effect = disconnect
+    broker.next_messages.put(("Panel", _PST))
+    broker.messages.put(("Panel", b'{"CON":{"STA":false,"ERR":5}}'))
+    await asyncio.wait_for(disconnecting.wait(), timeout=3)
+    result = await options.async_configure(
+        form["flow_id"], {"include_sim_suffix": True}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert stopping.is_set()
+    assert (
+        sum(
+            b'"PIN"' in call.args[1]
+            for connection in broker.clients
+            for call in connection.publish.call_args_list
+        )
+        == 1
+    )
+    assert len(broker.clients) == 1
+    assert entry.data[CONF_MQTT_BLOCK] is True
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "access_" + entry.entry_id)
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert len(broker.clients) == 1
+
+
+async def test_mqtt_normal_panel_reload(hass: HomeAssistant, broker: Broker) -> None:
+    """An intentional stop of a healthy feed is not a terminal failure."""
+    broker.messages.put(("Panel", _PST))
+    entry = await enroll(hass, **_PANEL)
+    broker.next_messages.put(("Panel", _PST))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert CONF_MQTT_BLOCK not in entry.data
+    assert len(broker.clients) == 2 and not broker.overlap
+    assert reading(hass, "partition-2", "alarm_control_panel") == "disarmed"
+
+
+async def test_mqtt_access_order_and_role(
+    hass: HomeAssistant, panel: Panel, broker: Broker
+) -> None:
+    """Only actual changes to the multiset of (partition, role) stop monitoring."""
+    first = {"Partition": 2, "Role": 1}
+    second = {"Partition": 7, "Role": 3}
+    panel.devices[0]["PartitionAccess"] = [first, second]
+    broker.messages.put(("Panel", _PST))
+    entry = await enroll(hass, **_PANEL)
+    panel.devices[0]["PartitionAccess"] = [second, first]
+    await entry.runtime_data._check_access(datetime.now(UTC))
+    assert CONF_MQTT_BLOCK not in entry.data
+    assert reading(hass, "partition-7", "alarm_control_panel") == "armed_away"
+    assert not broker.clients[0].disconnect.called
+    panel.devices[0]["PartitionAccess"] = [second, {**first, "Role": 3}]
+    await entry.runtime_data._check_access(datetime.now(UTC))
+    assert entry.data[CONF_MQTT_BLOCK] is True
+    assert reading(hass, "partition-7", "alarm_control_panel") == "unavailable"
+
+
+async def test_mqtt_loss_during_start(
+    hass: HomeAssistant, panel: Panel, broker: Broker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Core owns the retry if a PIN-free connection drops before setup resumes."""
+    start = mqtt.MqttCoordinator.async_start
+
+    async def start_after_disconnect(coordinator: mqtt.MqttCoordinator) -> None:
+        wait = coordinator._ready.wait
+
+        async def wait_for_both_frames() -> bool:
+            await wait()
+            await eventually(coordinator._stop.is_set)
+            return True
+
+        with patch.object(coordinator._ready, "wait", wait_for_both_frames):
+            await start(coordinator)
+
+    monkeypatch.setattr(mqtt, "_RECONNECT_DELAY", 1)
+    broker.messages.put(("Status", _STATUS))
+    broker.messages.put(None)
+    broker.next_messages.put(("Info", _INFO))
+    with patch.object(mqtt.MqttCoordinator, "async_start", start_after_disconnect):
+        entry = await enroll(hass)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert CONF_MQTT_BLOCK not in entry.data
+    assert not ir.async_get(hass).async_get_issue(DOMAIN, "access_" + entry.entry_id)
+    panel.calls.clear()
+    loaded = asyncio.Event()
+
+    def check_setup() -> None:
+        if entry.state is ConfigEntryState.LOADED:
+            loaded.set()
+
+    remove = entry.async_on_state_change(check_setup)
+    try:
+        await asyncio.wait_for(loaded.wait(), timeout=10)
+    finally:
+        remove()
+    assert len(broker.clients) == 2 and not broker.overlap
+    assert panel.calls["list"] == 1
+    assert reading(hass, "gsm_firmware_version") == "v2"
+    assert reading(hass, "gsm_carrier") == "unavailable"
+    assert all(c.publish.call_count == 1 for c in broker.clients)
+
+
+async def test_mqtt_same_name_panel_confirmation(
+    hass: HomeAssistant, panel: Panel, broker: Broker
+) -> None:
+    """The selected transport and device ID stay visible when entering a code."""
+    panel.devices.extend(
+        [
+            dict(panel.devices[0], SerialNo="00098766", DeviceId=47),
+            dict(DEVICE, DeviceId=49),
+        ]
+    )
+    form = await user_flow(hass)
+    choices = dict(fields(form)["device_id"]["options"])
+    for key, transport in [("42", "MQTT"), ("47", "MQTT"), ("49", "HTTPS")]:
+        assert "Test panel" in choices[key]
+        assert transport in choices[key] and key in choices[key]
+    flow = hass.config_entries.flow
+    selected = await flow.async_configure(form["flow_id"], {"device_id": "47"})
+    assert selected["step_id"] == "mqtt_device"
+    assert selected["description_placeholders"] == {"device": choices["47"]}
+    retry = await flow.async_configure(form["flow_id"], {"panel_code": "bad"})
+    assert retry["description_placeholders"] == selected["description_placeholders"]
+    assert not broker.clients and not panel.calls["Open"]
