@@ -73,9 +73,11 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs [pyfskelec 0.3.12](https://pypi.org/project/pyfskelec/0.3.12/)
-with its async and MQTT extras. This replaces the PR preview archive.
-Keep the existing entry when upgrading.
+**PR #21 preview:** This branch pins [pyfskelec 331fe95](https://github.com/RenierM26/pyfskelec/commit/331fe957f6ce42727663aba6493fc06b870ea52c)
+by commit and archive hash, with the async and MQTT extras. The published
+0.3.12 package does not expose the MQTT startup deadline. Keep the existing
+entry. For a manual development install, follow the
+[local dependency instructions](CONTRIBUTING.md#local-checks) before restarting Core.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**

@@ -12,8 +12,14 @@ capability or eligible target never overrides application permissions.
 
 From the repository root, use Python 3.14 in a fresh virtual environment.
 The test requirements and integration manifest both pin
-[pyfskelec 0.3.12](https://pypi.org/project/pyfskelec/0.3.12/)
-with the async and MQTT extras. Keep these pins identical.
+the [pyfskelec deadline preview](https://github.com/RenierM26/pyfskelec/commit/331fe957f6ce42727663aba6493fc06b870ea52c)
+by commit and SHA-256 with the async and MQTT extras. Keep these pins identical.
+
+The preview still reports 0.3.12. In a reused development environment,
+pip can keep the PyPI build instead. After installing the requirements,
+replace just the SDK with `python -m pip install --force-reinstall --no-deps "$(grep '^pyfskelec' requirements-test.txt)"`.
+A fresh environment does not need this step.
+
 Tests run the integration and the installed SDK
 against the **loopback simulator** in
 [`tests/conftest.py`](tests/conftest.py). No cloud login, real panel or
