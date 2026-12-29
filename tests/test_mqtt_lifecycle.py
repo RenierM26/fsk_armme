@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+import time
 from typing import Any
+from unittest.mock import Mock
 
+from paho.mqtt import client as paho
 import pytest
 
 from custom_components.fsk_armme import mqtt, mqtt_trace
@@ -365,3 +368,105 @@ async def test_stale_native_form(
     assert result["reason"] == "session_changed"
     assert entry.data[key] == replacement and not panel.calls["Token"]
     assert len(broker.clients) == 1 and pin_count(broker) == 0
+
+
+@pytest.mark.parametrize("order", ["direct", "filtered", "late"])
+async def test_native_post_connect_budget(
+    hass: HomeAssistant,
+    panel: Panel,
+    broker: Broker,
+    events: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    order: str,
+) -> None:
+    """Connection time is free; waiting for an unauthorized row is not."""
+    monkeypatch.setattr(mqtt, "_INITIAL_TIMEOUT", 1.0)
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 2}]
+
+    def client(*args: Any, **kwargs: Any) -> Mock:
+        c = broker.client(*args, **kwargs)
+
+        def connect(*_args: Any, **_kwargs: Any) -> int:
+            if order != "late":
+                time.sleep(0.65)  # Only the broker worker blocks.
+            return paho.MQTT_ERR_SUCCESS
+
+        c.connect.side_effect = connect
+        return c
+
+    monkeypatch.setattr(paho, "Client", client)
+    pending = asyncio.create_task(
+        enroll(hass, panel_code=PANEL["panel_code"], mqtt_reports=["updates"])
+    )
+    try:
+        await eventually(lambda: pin_count(broker) == 1)
+        if order == "late":
+            await asyncio.sleep(0.65)
+        if order != "direct":
+            broker.messages.put(("Panel", _DENIED))
+        await asyncio.sleep(0.65)
+    finally:
+        broker.messages.put(("Panel", _PST))
+        entry = await asyncio.wait_for(pending, 4)
+    assert pin_count(broker) == len(broker.clients) == 1
+    assert "initial_deadline" not in repr(events)
+    if order == "late":
+        assert entry.state is ConfigEntryState.SETUP_ERROR
+        assert entry.data[CONF_MQTT_BLOCK]
+        assert events[-1]["reason"] == "initial_timeout"
+        assert events[-1]["snapshot_count"] == 0
+        return
+    assert entry.state is ConfigEntryState.LOADED
+    assert not entry.data.get(CONF_MQTT_BLOCK)
+    assert list(entry.runtime_data.data.partitions) == [2]
+    assert events[-1]["event"] == "update"
+    assert events[-1]["snapshot_count"] == 1
+
+
+@pytest.mark.parametrize("reports", [["updates"], ["settings"]])
+async def test_native_private_readiness(
+    hass: HomeAssistant,
+    broker: Broker,
+    events: list[dict[str, Any]],
+    reports: list[str],
+) -> None:
+    """An opted-in suffix can start the feed without identifying the reading."""
+    broker.messages.put(("Info", b'{"ICC":"89000000000000006783"}'))
+    entry = await enroll(hass, include_sim_suffix=True, mqtt_reports=reports)
+    assert entry.state is ConfigEntryState.LOADED
+    assert reading(hass, "sim_last_four") == "••••6783"
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    ready = diag["last_mqtt"]
+    assert ready["event"] == "ready" and ready["snapshot_count"] == 1
+    assert ready["last_snapshot_at"] and ready["startup"]["messages_decoded"] == 1
+    assert [e["event"] for e in events if e["event"] in ("update", "ready")] == [
+        "ready"
+    ]
+    assert events[-1] == {"config_entry_id": entry.entry_id, **ready}
+    for private in (
+        "changed_fields",
+        "reported_fields",
+        "sim_last_four",
+        "ICC",
+        "6783",
+    ):
+        assert private not in repr(ready)
+
+    # A later private change must neither publish an event nor advance the
+    # public counter. A public reading must still be reported normally.
+    before = list(events)
+    broker.messages.put(("Info", b'{"ICC":"89000000000000004321"}'))
+    await eventually(lambda: reading(hass, "sim_last_four") == "••••4321")
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert events == before and diag["last_mqtt"] == ready
+    broker.messages.put(("Info", b'{"FWV":"v3"}'))
+    await eventually(
+        lambda: entry.runtime_data.data.communicator.firmware_version == "v3"
+    )
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["last_mqtt"]["snapshot_count"] == 2
+    if "updates" in reports:
+        assert events[-1]["changed_fields"] == ["firmware_version"]
+    else:
+        assert events == before
+    assert "4321" not in repr(diag["last_mqtt"])

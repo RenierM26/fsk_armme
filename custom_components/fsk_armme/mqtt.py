@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 import logging
 from threading import Event, Thread
+from time import monotonic
 from typing import Any, Literal, TypeIs
 
 from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary, valid_panel_code
@@ -162,7 +163,6 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
     """One worker and one state cache per connection. HA state stays on the loop."""
 
     device: DeviceSummary
-    _startup_deadline: float
     firmware_version: str | None = None
 
     def __init__(
@@ -377,7 +377,6 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                     self.hass, SIGNAL_CONFIG_ENTRY_CHANGED, self._check_consent
                 )
             )
-        self._startup_deadline = self.hass.loop.time() + _INITIAL_TIMEOUT
         self._worker.start()
         self.entry.async_on_unload(self.async_drain)
         try:
@@ -536,6 +535,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                     self._receive,
                     update.snapshot,
                     update.startup,
+                    update.initial_deadline,
                 )
         return "stopped" if self._stop.is_set() else "failed"
 
@@ -660,7 +660,10 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
 
     @callback
     def _receive(
-        self, snapshot: ArmMEMqttSnapshot, startup: ArmMEMqttStartup | None = None
+        self,
+        snapshot: ArmMEMqttSnapshot,
+        startup: ArmMEMqttStartup | None = None,
+        initial_deadline: float | None = None,
     ) -> None:
         if not self._accepting():
             return
@@ -702,7 +705,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         if (
             not self._received
             and self._filtered_timer is not None
-            and self.hass.loop.time() >= self._startup_deadline
+            and self.hass.loop.time() >= self._filtered_timer.when()
         ):
             self._filtered_timeout()
             return
@@ -712,16 +715,22 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             (self._https is None and self.panel_monitoring)
             or snapshot.communicator == MqttCommunicatorStatus()
         ):
-            # The SDK drops its initial deadline at the first raw snapshot.
-            # Keep the original deadline (never reset it on more denied rows).
-            # An optional listener may instead wait indefinitely after SUBACK.
+            # The SDK stops waiting at the first raw state. Keep only the
+            # remainder of its post-connect budget, even across the handoff
+            # to HA's loop. An optional listener is already ready at SUBACK.
             if (
                 self._https is None
                 and not self._received
                 and self._filtered_timer is None
             ):
-                self._filtered_timer = self.hass.loop.call_at(
-                    self._startup_deadline, self._filtered_timeout
+                if (
+                    initial_deadline is None
+                    or (remaining := initial_deadline - monotonic()) <= 0
+                ):
+                    self._filtered_timeout()
+                    return
+                self._filtered_timer = self.hass.loop.call_later(
+                    remaining, self._filtered_timeout
                 )
             return
         # The SDK yields changes, not heartbeats. Do not timestamp changes

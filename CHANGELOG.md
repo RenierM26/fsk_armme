@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Use the SDK's single 15-second post-connect deadline for native MQTT
+  startup, including when the first rows are outside the account's access.
+
+- Report a single generic `ready` when only a private reading starts native
+  monitoring. Keep private values and field names out of MQTT reports.
 - Block automatic replays of an unanswered MQTT listener PIN, including on
   HTTPS label reloads. To retry, turn the listener off, save, confirm the
   previous session ended, then opt in again.

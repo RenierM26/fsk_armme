@@ -244,9 +244,10 @@ one of these **read-only** modes on the MQTT setup screen:
   with panel-wide access, not for restricted accounts. No arm, disarm,
   bypass or settings commands are sent.
 
-A usable state must arrive before MQTT setup completes. Panel monitoring
-requires an authorized partition or zone within the original 15 seconds.
-Filtered rows do not extend the deadline or trigger `ready` or `update`.
+The 15-second wait for usable state starts **after the transport connects**.
+It includes broker and subscription acknowledgements. Panel monitoring
+requires an authorized partition or zone within that window. Filtered
+rows neither restart the timer nor trigger `ready` or `update`.
 The stream updates cellular carrier, network mode, raw signal (units
 unknown), modem and communicator
 firmware, Wi-Fi router and server flags and the last reported link code. The
@@ -302,13 +303,17 @@ off events and use only the usual subscriptions.
   sending the Info request or panel code. Try fewer topics under **Reconfigure**.
 
 Any selection includes connection events. `discovering` and `connecting`
-indicate attempts, not success. The first `update` (or `ready` if updates
-are off) and an initial timeout include `startup`: connection and
-subscription acceptance, whether the Info request was **queued**, and counts
+indicate attempts, not success. The first usable reading produces an
+`update`, or a generic `ready` if updates are off or the reading contains
+only private data such as an opted-in SIM suffix. Later private-only changes
+do not produce events or advance the public count. The first state event
+and an initial timeout include `startup`: connection and subscription
+acceptance, whether the Info request was **queued**, and counts
 of received, retained, pre-request, decoded, diagnostic and ignored messages.
 These are startup counts, not lifetime totals. For native MQTT monitoring,
-`initial_timeout` means no usable state within 15 seconds. For the additional
-HTTPS listener it applies only before subscription. Compare `messages_received` with
+`initial_timeout` means no usable state within 15 seconds of transport
+connection. For the additional HTTPS listener it applies only before
+subscription. Compare `messages_received` with
 `messages_diagnostic` and `messages_ignored` to distinguish silence from
 other traffic. Diagnostic messages never make the alarm available.
 

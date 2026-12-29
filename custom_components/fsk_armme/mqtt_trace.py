@@ -306,11 +306,16 @@ class MqttTrace:
             changed.append("partitions")
         if current.zones != (previous.zones if previous else {}):
             changed.append("zones")
-        if self.finished or not changed:
+        # An accepted native reading can contain only private fields. Report
+        # readiness once without exposing their names or subsequent changes.
+        private_start = (
+            not changed and previous is None and self.live is None and radio != before
+        )
+        if self.finished or not (changed or private_start):
             return
         self.snapshot_count += 1
         self.last_snapshot_at = _now()
-        if not self.emit_updates:
+        if not self.emit_updates or private_start:
             if self.snapshot_count == 1:
                 self.record("ready")
             elif summary := self.hass.data.get(_ATTEMPTS, {}).get(self.entry_id):
