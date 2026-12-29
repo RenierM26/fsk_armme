@@ -14,6 +14,7 @@ from custom_components.fsk_armme import mqtt
 from custom_components.fsk_armme.const import CONF_MQTT_LISTENER, DOMAIN
 from custom_components.fsk_armme.diagnostics import async_get_config_entry_diagnostics
 from custom_components.fsk_armme.mqtt import listener_blocked
+from custom_components.fsk_armme.mqtt_trace import last_attempt
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     SOURCE_RECONFIGURE,
@@ -433,3 +434,256 @@ async def test_listener_consent_stale_form(hass: HomeAssistant, radio: Broker) -
     )
     assert CONF_MQTT_LISTENER not in entry.options
     assert not radio.clients
+
+
+_ACK = b'{"CON":{"STA":true,"ERR":0,"PIN":"private-pin"}}'
+
+
+@pytest.mark.parametrize("ack", [True, False])
+async def test_panel_connection_report(
+    hass: HomeAssistant,
+    panel: Panel,
+    radio: Broker,
+    events: list[dict[str, Any]],
+    ack: bool,
+) -> None:
+    """A successful CON is not a reading or a prerequisite for authorized alarms."""
+    entry = await _https(hass)
+    await configure(hass, entry, mqtt_listener="panel")
+    await eventually(lambda: bool(events and events[-1]["event"] == "subscribed"))
+    subscribed = events[-1]
+    before = entry.runtime_data.data
+    calls = panel.calls.copy()
+    assert (
+        subscribed["live"]["connack_accepted"] and subscribed["live"]["suback_accepted"]
+    )
+    assert subscribed["live"]["panel_request_queued"]
+    assert subscribed["live"]["panel_connection_report"] == "unconfirmed"
+    assert subscribed["live"]["messages_received"] == 0
+    if ack:
+        radio.messages.put(("Panel", _ACK))
+        await eventually(lambda: events[-1]["event"] == "panel_acknowledged")
+    attempt = (await async_get_config_entry_diagnostics(hass, entry))["last_mqtt"]
+    assert attempt["event"] == ("panel_acknowledged" if ack else "subscribed")
+    assert attempt["live"]["panel_connection_report"] == (
+        "positive" if ack else "unconfirmed"
+    )
+    assert (
+        attempt["live"]["messages_received"]
+        == attempt["live"]["panel_acknowledgements"]
+        == int(ack)
+    )
+    assert attempt["live"]["messages_ignored"] == 0
+    assert attempt["startup"]["messages_received"] == 0
+    assert attempt["snapshot_count"] == 0 and attempt["last_snapshot_at"] is None
+    assert "partition_count" not in attempt
+    assert not any(e["event"] in ("update", "alarm") for e in events)
+    radio.messages.put(("Panel", _PANIC))
+    await eventually(lambda: events[-1]["event"] == "alarm")
+    assert events[-1]["partition"] == 2 and events[-1]["initial"]
+    assert events[-2]["live"]["messages_received"] == 1 + int(ack)
+    assert events[-2]["live"]["panel_acknowledgements"] == int(ack)
+    assert events[-2]["partition_count"] == 1
+    # Subsequent duplicates and ignored frames update the download, not the bus.
+    count = len(events)
+    radio.messages.put(("Panel", _PANIC))
+    radio.messages.put(("Panel", b"private-body"))
+    await eventually(
+        lambda: (
+            (last_attempt(hass, entry.entry_id) or {}).get("live", {})
+            != events[-2]["live"]
+        )
+    )
+
+    def complete() -> bool:
+        live = (last_attempt(hass, entry.entry_id) or {}).get("live")
+        return isinstance(live, dict) and live.get("messages_ignored") == 2
+
+    await eventually(complete)
+    final = (await async_get_config_entry_diagnostics(hass, entry))["last_mqtt"]
+    assert final["event"] == "update" and final["live"]["messages_received"] == 3 + int(
+        ack
+    )
+    assert final["snapshot_count"] == 1 and final["live"]["messages_decoded"] == 1
+    assert final["startup"] == events[-2]["startup"]
+    assert subscribed["live"]["messages_received"] == 0
+    assert len(events) == count
+    assert entry.runtime_data.data is before and calls == panel.calls
+    assert reading(hass, "partition-2", "alarm_control_panel") == "disarmed"
+    assert radio.clients[0].publish.call_count == 3
+    for private in ("private-pin", "private-body", "Dev/ArmMe", _SERIAL):
+        assert private not in json.dumps([events, final])
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_panel_ack_with_alarm_and_later_refusal(
+    hass: HomeAssistant, radio: Broker, events: list[dict[str, Any]]
+) -> None:
+    """Mixed reports have one received message and no duplicate alert or PIN retry."""
+    entry = await _https(hass)
+    await configure(
+        hass, entry, mqtt_listener="panel", mqtt_listener_filter="multi_level"
+    )
+    radio.messages.put(
+        ("Panel", b'{"CON":{"STA":true,"ERR":0},"PST":[{"IND":2,"STA":512}]}')
+    )
+    await eventually(lambda: bool(events and events[-1]["event"] == "alarm"))
+    assert [e["event"] for e in events[-3:]] == [
+        "panel_acknowledged",
+        "update",
+        "alarm",
+    ]
+    assert events[-2]["live"]["messages_received"] == 1
+    assert events[-2]["live"]["messages_ack_only"] == 0
+    assert events[-2]["live"]["messages_ignored"] == 0
+    radio.messages.put(
+        ("Panel", b'{"CON":{"STA":false,"ERR":5,"why":"not-for-output"}}')
+    )
+    await eventually(lambda: events[-1]["event"] == "failed")
+    final = (await async_get_config_entry_diagnostics(hass, entry))["last_mqtt"]
+    assert final["reason"] == "panel_refused_or_closed"
+    assert final["live"]["panel_connection_report"] == "refused_or_closed"
+    assert final["live"]["messages_received"] == 2
+    assert final["live"]["panel_acknowledgements"] == 1
+    assert "not-for-output" not in repr((events, final))
+    assert (
+        listener_blocked(hass, entry.entry_id)
+        and entry.runtime_data.last_update_success
+    )
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert len(radio.clients) == 1 and radio.clients[0].publish.call_count == 3
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ("exact", ["Status", "Info", "Settings"]),
+        ("single_level", ["+"]),
+        ("multi_level", ["#"]),
+    ],
+)
+async def test_listener_scope_and_settings_read(
+    hass: HomeAssistant,
+    radio: Broker,
+    events: list[dict[str, Any]],
+    panel: Panel,
+    scope: str,
+    expected: list[str],
+) -> None:
+    """Request once; a wildcard cannot enable Panel or unselected diagnostics."""
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 2}]
+    entry = await _https(hass)
+    opts = hass.config_entries.options
+    form = await opts.async_init(entry.entry_id)
+    assert fields(form)["mqtt_listener_filter"]["default"] == "exact"
+    assert fields(form)["mqtt_listener_request_settings"]["default"] is False
+    result = await opts.async_configure(
+        form["flow_id"],
+        {
+            "mqtt_listener": "communicator",
+            "mqtt_listener_filter": scope,
+            "mqtt_listener_request_settings": True,
+        },
+    )
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    await eventually(lambda: bool(events and events[-1]["event"] == "subscribed"))
+    (client,) = radio.clients
+    client.subscribe.assert_called_once_with(
+        [(f"Dev/ArmMe/v1/Out/98765/{name}", 0) for name in expected]
+    )
+    assert [call.args for call in client.publish.call_args_list] == [
+        (f"Dev/ArmMe/v1/In/98765/{name}", b'{"REQ":true}')
+        for name in ("Info", "Settings")
+    ]
+    assert events[-1]["live"]["settings_request_queued"]
+    assert not events[-1]["live"]["panel_request_queued"]
+    assert events[-1]["live"]["panel_connection_report"] == "not_requested"
+    for item in (
+        ("Panel", _ACK),
+        ("Panel", _PANIC),
+        ("Unknown/Panel", _PANIC),
+        ("Request", b"{}"),
+        ("Wifi", b'{"SET":{"PWD":"private-pwd"}}'),
+    ):
+        radio.messages.put(item)
+    radio.messages.put(
+        ("Settings", b'{"ATT":8,"INP":[1],"ZNS":[7],"secret":"private-value"}')
+    )
+    await eventually(lambda: events[-1]["event"] == "diagnostic")
+    assert events[-1]["last_diagnostic"] == {
+        "topic": "Settings",
+        "settings": {"auto_test_timer": 8},
+    }
+    assert events[-1]["live"]["messages_ignored"] == 5
+    assert events[-1]["live"]["messages_diagnostic"] == 1
+    assert events[-1]["live"]["panel_acknowledgements"] == 0
+    assert not any(
+        e["event"] in ("panel_acknowledged", "alarm", "update") for e in events
+    )
+    assert "private-" not in repr(events)
+    assert client.publish.call_count == 2
+    await configure(hass, entry, mqtt_listener="off")
+    assert not any(k.startswith("mqtt_listener_") for k in entry.options)
+    await configure(
+        hass, entry, mqtt_listener="communicator", mqtt_listener_topics=["settings"]
+    )
+    await eventually(
+        lambda: len(radio.clients) == 2 and events[-1]["event"] == "subscribed"
+    )
+    second = radio.clients[-1]
+    second.publish.assert_called_once_with(
+        "Dev/ArmMe/v1/In/98765/Info", b'{"REQ":true}', qos=2, retain=False
+    )
+    assert not events[-1]["live"]["settings_request_queued"]
+    assert events[-1]["live"]["messages_received"] == 0 and not radio.overlap
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("denied", ["connection", "subscription"])
+async def test_listener_refusal_milestones(
+    hass: HomeAssistant,
+    radio: Broker,
+    events: list[dict[str, Any]],
+    denied: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rejecting a wildcard before publication never attempts a narrower retry."""
+    entry = await _https(hass)
+
+    def reject(*args: Any, **kwargs: Any) -> Mock:
+        client = radio.client(*args, **kwargs)
+
+        def handshake(timeout: float) -> int:
+            client.on_connect(
+                client, None, None, Mock(is_failure=denied == "connection"), None
+            )
+            if denied == "subscription":
+                client.on_subscribe(client, None, 1, [Mock(is_failure=True)], None)
+            return 0
+
+        client.loop.side_effect = handshake
+        return client
+
+    monkeypatch.setattr(paho, "Client", reject)
+    await configure(
+        hass,
+        entry,
+        mqtt_listener="panel",
+        mqtt_listener_filter="multi_level",
+        mqtt_listener_request_settings=True,
+    )
+    await eventually(lambda: bool(events and events[-1]["event"] == "failed"))
+    last = (await async_get_config_entry_diagnostics(hass, entry))["last_mqtt"]
+    assert last["reason"] == f"{denied}_refused"
+    assert last["live"]["connack_accepted"] is (denied == "subscription")
+    assert (
+        not last["live"]["suback_accepted"]
+        and not last["live"]["settings_request_queued"]
+    )
+    assert last["live"]["panel_connection_report"] == "not_sent"
+    assert len(radio.clients) == 1 and not radio.clients[0].publish.called
+    assert radio.clients[0].subscribe.call_count == int(denied == "subscription")
+    assert entry.runtime_data.last_update_success
+    assert await hass.config_entries.async_unload(entry.entry_id)

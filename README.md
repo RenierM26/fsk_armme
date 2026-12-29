@@ -73,7 +73,7 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-This PR pins the [pyfskelec event-listener preview](https://github.com/RenierM26/pyfskelec/commit/2bbe3187f34cedc46fb5774c5bd0e4cff75d264f)
+This PR pins the [pyfskelec event-listener preview](https://github.com/RenierM26/pyfskelec/commit/8ed0cc21fb4eabbdb530bc1d0c77ae07b7c2baaf)
 by commit and archive hash. The published 0.3.11 package lacks the new
 event API. Install this branch's dependencies before restarting Core.
 
@@ -114,14 +114,25 @@ login over certificate-verified secure WebSockets to ArmME's cloud broker.
 Devices & services → FSK ArmME → Configure → MQTT event listener**:
 
 - **Communicator events** subscribes to Status and Info and requests
-  communicator information. No panel code or Panel subscription.
+  communicator information. No panel code is sent or Panel data decoded.
 - **Panel and communicator events** also opens a second session using the
   saved panel code and requests partition status. Only after a panel reply
   can it renew the session about every 170 seconds. An unanswered initial
   PIN is never repeated. Choose this for alarm events.
 - Optionally select **Extra MQTT event reports** for the passive topics
   [described below](#mqtt-event-reports). They do not start a listener by
-  themselves. Choose **Off** and save to disconnect and forget those topics.
+  themselves.
+- **MQTT subscription scope** defaults to **Exact topics**. To compare with
+  the app, choose **One level (+)** or **All levels (#)** under this
+  communicator only. The broker may refuse wildcards or deliver additional
+  messages, even Panel traffic in communicator mode. Unselected messages
+  are counted and discarded, not decoded. There is no automatic fallback.
+- **Request communicator settings at startup** is off by default. Turn it
+  on to send one read-only request after Info each time the listener starts.
+  This includes Settings reports even if not selected above. It does not
+  change settings, scan Wi-Fi or request alarm access.
+
+Choose **Off** and save to disconnect and forget all listener options.
 
 This adds **events only**. HTTPS remains responsible for every entity,
 firmware, poll and command. MQTT never creates duplicate entities, changes
@@ -155,7 +166,25 @@ the initial requests were queued. It does not confirm panel access or
 delivery. **There is no first-event timeout after subscription.** The
 listener can stay quiet until something happens. Access checks still run
 every two minutes. Connection setup and panel renewals still have deadlines.
-Check `last_mqtt` in diagnostics; `snapshot_count: 0` is normal while waiting.
+Check `last_mqtt.live` in diagnostics to distinguish the following cases.
+Downloading diagnostics sends no requests.
+
+- `connack_accepted` confirms broker login; `suback_accepted` confirms the
+  subscription. A request marked `queued` has only been accepted locally.
+- A `panel_acknowledged` event means a valid positive connection report was
+  seen on the communicator's Panel topic. `panel_connection_report` changes
+  from `unconfirmed` to `positive`. Reports are shared: this does **not**
+  prove that this client's PIN was accepted. A refusal or closure is a
+  failure, not an acknowledgement. Communicator-only mode reports
+  `not_requested`; a panel request that was never queued shows `not_sent`.
+- `messages_received`, `messages_ignored` and `panel_acknowledgements`
+  keep counting after the first update. Retained, duplicate and unselected
+  data can increase the ignored count without firing an event. An
+  acknowledgement without new state counts in `messages_ack_only`, not
+  as ignored traffic or an alarm. `snapshot_count: 0` is normal while waiting.
+- A nonzero `partition_count` on an `update` is evidence of monitored
+  partition data. It may arrive without a connection report. Neither a
+  broker subscription nor a settings response establishes alarm delivery.
 
 A failed listener does not reload or disable HTTPS. After an unexpected
 panel session stop, a separate Repair prevents automatic PIN retries.
@@ -220,7 +249,7 @@ off events and use only the usual subscriptions.
   panel-wide access, row counts. **Wi-Fi** reports known section names
   and the network count when present. **Request** reports receipt only,
   not command success. **WTT** reports known section names only.
-- These topics share the same connection. They add no publications, Wi-Fi
+- These passive topics share the same connection. They add no publications, Wi-Fi
   scans, settings requests or extra panel sessions. A broker can be silent or
   refuse a topic. Refusal of any subscription stops the whole attempt before
   sending the Info request or panel code. Try fewer topics under **Reconfigure**.

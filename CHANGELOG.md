@@ -14,6 +14,10 @@
   The second connection never supplies entities or controls. After the
   broker accepts the subscription it waits for late events without a
   first-state timeout. Access checks continue even during silence.
+- Report observed panel connections as `panel_acknowledged` separately from
+  subscriptions and state. See `last_mqtt.live` for ongoing counts, including
+  ignored messages. The HTTPS listener can optionally use a wildcard for this
+  communicator or request settings once at startup. Both are off by default.
 - **PR #21 previews only:** old options do not enable the new listener.
   To restore an MQTT-only override, verify the old session ended and use
   Reconfigure. HTTPS resumes in Monitor only.

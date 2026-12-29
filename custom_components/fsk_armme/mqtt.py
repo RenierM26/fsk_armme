@@ -14,6 +14,7 @@ from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary, valid_pa
 from pyfskelec.async_client import AsyncArmMEClient
 from pyfskelec.mqtt import (
     ArmMEMqttDiagnostic,
+    ArmMEMqttEventOptions,
     ArmMEMqttInitialTimeout,
     ArmMEMqttSnapshot,
     ArmMEMqttStartup,
@@ -54,6 +55,8 @@ from .const import (
     CONF_MQTT,
     CONF_MQTT_BLOCK,
     CONF_MQTT_LISTENER,
+    CONF_MQTT_LISTENER_FILTER,
+    CONF_MQTT_LISTENER_REQUEST_SETTINGS,
     CONF_MQTT_LISTENER_TOPICS,
     CONF_MQTT_PREVIEW,
     CONF_MQTT_REPORTS,
@@ -198,8 +201,15 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         )
         if not isinstance(reports, (tuple, list)):
             reports = ()
+        self._request_settings = (
+            events_for is not None
+            and self._options.get(CONF_MQTT_LISTENER_REQUEST_SETTINGS) is True
+        )
         self._topics = tuple(
-            name for name in DIAGNOSTIC_TOPICS if name.lower() in reports
+            name
+            for name in DIAGNOSTIC_TOPICS
+            if name.lower() in reports
+            or (self._request_settings and name == "Settings")
         )
         self._trace = (
             MqttTrace(
@@ -208,6 +218,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                 self.panel_monitoring,
                 emit_updates=events_for is not None or "updates" in reports,
                 emit_alarms=events_for is not None and self.panel_monitoring,
+                live=ArmMEMqttStartup() if events_for is not None else None,
             )
             if events_for is not None or self._topics or "updates" in reports
             else None
@@ -455,6 +466,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
     def _consume(self) -> _Exit:
         """Only a normal end requested by Core counts as intentional shutdown."""
         if self._https:
+            scope = self._options.get(CONF_MQTT_LISTENER_FILTER)
             stream = watch_armme_events(
                 self.device,
                 email=self._bound[CONF_USERNAME],
@@ -462,6 +474,15 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                 panel_code=self._code,
                 stop_event=self._stop,
                 on_subscribed=self._subscribed,
+                options=ArmMEMqttEventOptions(
+                    on_progress=self._progress,
+                    wildcard="+"
+                    if scope == "single_level"
+                    else "#"
+                    if scope == "multi_level"
+                    else None,
+                    request_settings=self._request_settings,
+                ),
                 on_diagnostic=self._observe if self._topics else None,
                 diagnostic_topics=self._topics or None,
             )
@@ -488,6 +509,15 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                     update.startup,
                 )
         return "stopped" if self._stop.is_set() else "failed"
+
+    def _progress(self, report: ArmMEMqttStartup) -> None:
+        """Only immutable counters cross from Paho to the HA loop."""
+        self.hass.loop.call_soon_threadsafe(self._receive_progress, report)
+
+    @callback
+    def _receive_progress(self, report: ArmMEMqttStartup) -> None:
+        if self._trace is not None and self._accepting():
+            self._trace.progress(report)
 
     def _subscribed(self, startup: ArmMEMqttStartup) -> None:
         """Transfer only the broker acknowledgement, never a synthetic reading."""

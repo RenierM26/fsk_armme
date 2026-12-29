@@ -196,8 +196,47 @@ class MqttTrace:
     snapshot_count: int = 0
     last_snapshot_at: str | None = None
     startup: dict[str, bool | int] | None = None
+    live: ArmMEMqttStartup | None = None
     last_report: dict[str, object] = field(default_factory=dict)
     finished: bool = False
+
+    def _live_details(
+        self, report: ArmMEMqttStartup, reason: str | None = None
+    ) -> dict[str, object]:
+        """Describe observations on this connection, not the user's PIN validity."""
+        if not self.panel_monitoring:
+            panel = "not_requested"
+        elif reason == "panel_refused_or_closed":
+            panel = "refused_or_closed"
+        elif not report.panel_request_queued:
+            panel = "not_sent"
+        elif report.panel_acknowledgements:
+            panel = "positive"
+        else:
+            panel = "unconfirmed"
+        return {
+            **startup_details(report),
+            "panel_request_queued": report.panel_request_queued,
+            "settings_request_queued": report.settings_request_queued,
+            "panel_connection_report": panel,
+            "panel_acknowledgements": report.panel_acknowledgements,
+            "messages_ack_only": report.messages_ack_only,
+        }
+
+    @callback
+    def progress(self, report: ArmMEMqttStartup) -> None:
+        """Refresh even ignored traffic without firing an event per packet."""
+        if self.finished or self.live is None:
+            return
+        previous, self.live = self.live, report
+        if (
+            self.panel_monitoring
+            and report.panel_acknowledgements > previous.panel_acknowledgements
+        ):
+            self.record("panel_acknowledged")
+        elif summary := self.hass.data.get(_ATTEMPTS, {}).get(self.entry_id):
+            # Do not replace the last meaningful event or mutate a past bus event.
+            summary["live"] = self._live_details(report)
 
     @callback
     def record(self, event: str, reason: str | None = None) -> None:
@@ -218,6 +257,8 @@ class MqttTrace:
         }
         if self.startup is not None:
             summary["startup"] = self.startup.copy()
+        if self.live is not None:
+            summary["live"] = self._live_details(self.live, reason)
         if self.last_diagnostic:
             summary["diagnostic_counts"] = self.diagnostic_counts.copy()
             summary["last_diagnostic"] = self.last_diagnostic

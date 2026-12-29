@@ -57,6 +57,8 @@ from .const import (
     CONF_MQTT,
     CONF_MQTT_BLOCK,
     CONF_MQTT_LISTENER,
+    CONF_MQTT_LISTENER_FILTER,
+    CONF_MQTT_LISTENER_REQUEST_SETTINGS,
     CONF_MQTT_LISTENER_TOPICS,
     CONF_MQTT_PREVIEW,
     CONF_MQTT_REPORTS,
@@ -131,7 +133,9 @@ def _listener_off(entry: ArmmeConfigEntry) -> dict[str, Any]:
     options = dict(entry.options)
     if CONF_MQTT_LISTENER in options:
         options[CONF_MQTT_LISTENER] = "off"
-        options.pop(CONF_MQTT_LISTENER_TOPICS, None)
+    options.pop(CONF_MQTT_LISTENER_TOPICS, None)
+    options.pop(CONF_MQTT_LISTENER_FILTER, None)
+    options.pop(CONF_MQTT_LISTENER_REQUEST_SETTINGS, None)
     return options
 
 
@@ -1065,6 +1069,12 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     options[CONF_MQTT_LISTENER_TOPICS] = user_input.get(
                         CONF_MQTT_LISTENER_TOPICS, []
                     )
+                    options[CONF_MQTT_LISTENER_FILTER] = user_input.get(
+                        CONF_MQTT_LISTENER_FILTER, "exact"
+                    )
+                    options[CONF_MQTT_LISTENER_REQUEST_SETTINGS] = (
+                        user_input.get(CONF_MQTT_LISTENER_REQUEST_SETTINGS) is True
+                    )
                 return self.async_create_entry(
                     title="",
                     data={
@@ -1157,6 +1167,25 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                         translation_key=CONF_MQTT_REPORTS,
                     )
                 )
+                fields[
+                    probatio.Required(
+                        CONF_MQTT_LISTENER_FILTER,
+                        default=entry.options.get(CONF_MQTT_LISTENER_FILTER, "exact"),
+                    )
+                ] = SelectSelector(
+                    SelectSelectorConfig(
+                        options=["exact", "single_level", "multi_level"],
+                        mode=SelectSelectorMode.DROPDOWN,
+                        translation_key=CONF_MQTT_LISTENER_FILTER,
+                    )
+                )
+                fields[
+                    probatio.Required(
+                        CONF_MQTT_LISTENER_REQUEST_SETTINGS,
+                        default=entry.options.get(CONF_MQTT_LISTENER_REQUEST_SETTINGS)
+                        is True,
+                    )
+                ] = bool
         # A validation retry presents a new set of labels to the user.
         self._displayed_labels = _labels(choices)
         return self.async_show_form(
