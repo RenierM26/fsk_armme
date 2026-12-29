@@ -73,7 +73,7 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs [pyfskelec 0.4.0](https://pypi.org/project/pyfskelec/0.4.0/)
+Home Assistant installs [pyfskelec 0.5.0](https://pypi.org/project/pyfskelec/0.5.0/)
 with the async and MQTT extras. If you're upgrading from the preview,
 keep your existing entry.
 
@@ -210,6 +210,15 @@ Downloading diagnostics sends no requests.
   prove that this client's PIN was accepted. A refusal or closure is a
   failure, not an acknowledgement. Communicator-only mode reports
   `not_requested`; a panel request that was never queued shows `not_sent`.
+- `panel_request_pending` and `panel_request_answered` describe the **latest**
+  open or renewal. A previous positive connection report does not answer a
+  new request. `panel_replies` counts valid panel frames, including duplicate
+  or out-of-scope rows. They can answer the session without making a row
+  visible or firing an alarm. Communicator traffic alone cannot answer it.
+  In both monitoring modes, the final `stopped` event and diagnostics include
+  renewals and replies that finish during shutdown when live reporting is on
+  and consent and access are unchanged. No separate acknowledgement event
+  fires during shutdown.
 - `messages_received`, `messages_ignored` and `panel_acknowledgements`
   keep counting after the first update. Retained, duplicate and unselected
   data can increase the ignored count without firing an event. An
@@ -221,9 +230,8 @@ Downloading diagnostics sends no requests.
 
 A failed listener does not reload or disable HTTPS. After an unexpected
 panel session stop, a separate Repair prevents automatic PIN retries.
-This also applies if the listener stops before the first panel reply, even
-on an automatic reload after a rename. A broker subscription or communicator
-reading alone is not a panel reply.
+This also applies if the listener stops while the initial PIN or a renewal
+is unanswered, even on an automatic reload after a rename.
 Set the listener to **Off**, save, confirm the previous session has ended,
 then opt in again. Saving replacement HTTPS credentials turns the listener
 off. Test event delivery on your hardware before relying on it.
@@ -274,8 +282,9 @@ a refused broker connection.
 Access is rechecked every two minutes. A failed check or a changed partition
 or role stops monitoring; a different order of the same assignments does not.
 If a panel code was used, automatic reconnect is blocked after an unexpected
-stop, including a loss detected while the entry is reloading. Check that
-the session ended, then use
+stop, including a loss detected while the entry is reloading. A clean
+reload also blocks a retry if a panel open or renewal is still unanswered,
+even when reports are off. Check that the session ended, then use
 **Reconfigure** to enter credentials again. Leaving the code blank switches
 to communicator-only monitoring. This is separate from HTTPS session recovery.
 
@@ -310,7 +319,24 @@ do not produce events or advance the public count. The first state event
 and an initial timeout include `startup`: connection and subscription
 acceptance, whether the Info request was **queued**, and counts
 of received, retained, pre-request, decoded, diagnostic and ignored messages.
-These are startup counts, not lifetime totals. For native MQTT monitoring,
+These are startup counts, not lifetime totals. On a native panel timeout,
+`startup.messages_decoded` can count a first decoded state outside the
+selected scope. It does not mean that a usable snapshot arrived.
+
+There is one limit in SDK 0.5.0: a positive acknowledgement (`CON`) in
+the same message as only out-of-scope partition rows (`PST`) looks like
+an acknowledgement alone. If that is the only message before timeout,
+`live.messages_ack_only` is 1 and `startup.messages_decoded` is 0.
+The panel answered, but no authorized state was available. The integration
+cannot count that filtered state separately without a new SDK signal.
+
+With native panel reports enabled, `last_mqtt.live` also shows the request
+status and per-connection counters described [above](#mqtt-events-alongside-https).
+Its `messages_decoded` counts only snapshots delivered by the scoped SDK.
+Native monitoring omits live counters when the private SIM suffix is enabled
+so a private-only change cannot advance a public counter.
+
+For native MQTT monitoring,
 `initial_timeout` means no usable state within 15 seconds of transport
 connection. For the additional HTTPS listener it applies only before
 subscription. Compare `messages_received` with

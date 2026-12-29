@@ -15,7 +15,7 @@ from pyfskelec import (
 )
 from pyfskelec.async_client import AsyncArmMEClient
 from pyfskelec.models import DeviceConfigNames
-from pyfskelec.mqtt import armme_mqtt_serial
+from pyfskelec.mqtt import armme_mqtt_serial, resolve_armme_mqtt_device
 
 from homeassistant.config_entries import (
     ConfigEntryState,
@@ -85,7 +85,7 @@ from .const import (
     WIFI_MODES,
 )
 from .coordinator import ArmmeConfigEntry
-from .mqtt import mqtt_device, needs_https_restore
+from .mqtt import needs_https_restore
 from .mqtt_trace import DIAGNOSTIC_TOPICS
 from .session_recovery import require_credentials, timeout_seconds
 
@@ -306,10 +306,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             str(d.device_id): d
             for d in devices
             if d.https_eligible
-            or (
-                armme_mqtt_serial(d) is not None
-                and mqtt_device(devices, d.device_id, d.serial_no) is not None
-            )
+            or resolve_armme_mqtt_device(devices, d.device_id, d.serial_no) is not None
         }
         return None
 
