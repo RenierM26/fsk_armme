@@ -73,7 +73,7 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant installs [pyfskelec 0.3.13](https://pypi.org/project/pyfskelec/0.3.13/)
+Home Assistant installs [pyfskelec 0.4.0](https://pypi.org/project/pyfskelec/0.4.0/)
 with the async and MQTT extras. If you're upgrading from the preview,
 keep your existing entry.
 

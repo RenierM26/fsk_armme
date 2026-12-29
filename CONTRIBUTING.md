@@ -12,7 +12,7 @@ capability or eligible target never overrides application permissions.
 
 From the repository root, use Python 3.14 in a fresh virtual environment.
 The test requirements and integration manifest both pin
-[pyfskelec 0.3.13](https://pypi.org/project/pyfskelec/0.3.13/)
+[pyfskelec 0.4.0](https://pypi.org/project/pyfskelec/0.4.0/)
 with the async and MQTT extras. Keep these pins identical.
 
 Tests run the integration and the installed SDK

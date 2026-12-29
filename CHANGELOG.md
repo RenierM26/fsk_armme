@@ -24,8 +24,9 @@
 - Keep open Configure and MQTT Reconfigure forms valid across routine HTTPS
   token rotation. Credential, identity and permission changes still invalidate
   stale selections.
-- Replace the preview archive with [pyfskelec 0.3.13](https://pypi.org/project/pyfskelec/0.3.13/)
-  for async and MQTT monitoring. No configuration changes are required.
+- Use [pyfskelec 0.4.0](https://pypi.org/project/pyfskelec/0.4.0/)
+  for async and MQTT monitoring. The SDK no longer infers an active route
+  from an HTTPS Wi-Fi connection. No configuration changes are required.
 - [Resume HTTPS sign-in](README.md#account-authentication) from a refresh
   token stored with the entry credentials. Save rotations even after a
   failed read or cancellation, drain in-flight account checks on unload,
