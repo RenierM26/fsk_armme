@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Use [pyfskelec 0.3.12](https://pypi.org/project/pyfskelec/0.3.12/).
+  [Resume HTTPS sign-in](README.md#account-authentication) from a refresh
+  token stored with the entry credentials. Save rotations even after a
+  failed read or cancellation, drain in-flight account checks on unload,
+  and report grant timing and counts without secrets. Existing entries
+  acquire a token on sign-in; no entity migration is required.
+- Distinguish MQTT broker credentials, permissions, temporary outages,
+  client ID and protocol refusals. Only a native MQTT credential rejection
+  prompts for reauthentication. Broker refusals never reset HTTPS. Core
+  can retry a broker-unavailable refusal for PIN-free native monitoring.
+
 - Fix Device info to show the communicator firmware instead of a panel
   version or date. Refresh it from existing HTTPS or MQTT readings.
 - Follow the app's account transport selection. On MQTT devices, opt in

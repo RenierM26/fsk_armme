@@ -3,7 +3,7 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 
-from pyfskelec import PartitionStatus
+from pyfskelec import MqttConnectionRefusedError, MqttRefusalReason, PartitionStatus
 from pyfskelec.mqtt import (
     ArmMEMqttDiagnostic,
     ArmMEMqttSnapshot,
@@ -38,11 +38,20 @@ _FAILURES = {
     "Timed out renewing the MQTT panel connection": "renewal_timeout",
 }
 
+# Only a typed, known negative CONNACK proves no panel request was sent.
+_BROKER_FAILURES: dict[MqttRefusalReason, str] = {
+    reason: f"broker_{reason.value}"
+    for reason in MqttRefusalReason
+    if reason is not MqttRefusalReason.UNKNOWN
+}
+BROKER_REFUSALS = frozenset(_BROKER_FAILURES.values())
+
 # Exception translations can be used by Core even without a loaded entry.
 _SETUP_REASONS = {
     f"mqtt_{code}": code
     for code in (
         *_FAILURES.values(),
+        *BROKER_REFUSALS,
         "discovery_failed",
         "device_or_access_changed",
         "session_blocked",
@@ -161,6 +170,8 @@ def _alarm_flags(row: PartitionStatus) -> list[str]:
 
 def failure_code(error: Exception) -> str:
     """Categorize a known SDK failure without exporting exception details."""
+    if isinstance(error, MqttConnectionRefusedError):
+        return _BROKER_FAILURES.get(error.reason, "connection_refused")
     return _FAILURES.get(str(error), "mqtt_stopped")
 
 

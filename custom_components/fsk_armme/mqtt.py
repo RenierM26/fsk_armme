@@ -11,7 +11,6 @@ from threading import Event, Thread
 from typing import Any, Literal, TypeIs
 
 from pyfskelec import ArmMEAuthError, ArmMERequestError, DeviceSummary, valid_panel_code
-from pyfskelec.async_client import AsyncArmMEClient
 from pyfskelec.mqtt import (
     ArmMEMqttDiagnostic,
     ArmMEMqttEventOptions,
@@ -49,6 +48,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api import create_client
+from .auth import EntryAuth
 from .const import (
     CONF_DEVICE_ID,
     CONF_DEVICE_SERIAL,
@@ -69,6 +69,7 @@ from .const import (
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .health import FailureReason, MonitoringIncident
 from .mqtt_trace import (
+    BROKER_REFUSALS,
     DIAGNOSTIC_TOPICS,
     MqttTrace,
     clear_attempt,
@@ -173,11 +174,8 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         super().__init__(hass, _LOGGER, config_entry=entry, name="ArmME MQTT")
         self.entry = entry
         self._https = events_for
-        self._bound: Mapping[str, Any] = entry.data
         self._options = entry.options
-        self._client: AsyncArmMEClient = (
-            events_for.client if events_for else create_client(hass)
-        )
+        self.auth = events_for.auth if events_for else EntryAuth(hass, entry)
         self._stop = Event()
         self._worker = Thread(target=self._watch, name="ArmME MQTT", daemon=True)
         self._ready = asyncio.Event()
@@ -190,7 +188,6 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         self.incident = MonitoringIncident()
         self.last_access_check: datetime | None = None
         self.last_communicator_change: datetime | None = None
-        self._checking = False
         self._code: str | None = (
             self._bound.get(CONF_PANEL_CODE)
             if events_for is None or entry.options.get(CONF_MQTT_LISTENER) == "panel"
@@ -231,6 +228,10 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             self.platforms.append(Platform.ALARM_CONTROL_PANEL)
 
     @property
+    def _bound(self) -> Mapping[str, Any]:
+        return self.auth.data
+
+    @property
     def panel_monitoring(self) -> bool:
         """Whether a PIN-backed Panel subscription was requested."""
         return self._code is not None
@@ -269,7 +270,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
     @callback
     def _check_consent(self, _: ConfigEntryChange, entry: ConfigEntry) -> None:
         """Stop even a silent worker when options or credentials are replaced."""
-        if entry is self.entry:
+        if entry is self.entry and not self.auth.saving:
             self._accepting()
 
     def _matches_https(self, device: DeviceSummary) -> bool:
@@ -293,8 +294,11 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         self._accepting()
 
     async def _resolve(self) -> DeviceSummary:
+        async with self.auth.access_lock:
+            with self.auth.track():
+                devices = await self.auth.client.list_devices()
         device = mqtt_device(
-            await (self._https.client if self._https else self._client).list_devices(),
+            devices,
             int(self._bound[CONF_DEVICE_ID]),
             self._bound.get(CONF_DEVICE_SERIAL, ""),
             alongside=self._https is not None,
@@ -329,9 +333,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             clear_attempt(self.hass, self.entry.entry_id)
         try:
             if self._https is None:
-                await self._client.login_password(
-                    self._bound[CONF_USERNAME], self._bound[CONF_PASSWORD]
-                )
+                await self.auth.async_login(create_client(self.hass))
             self.device = await self._resolve()
             self.last_access_check = dt_util.utcnow()
         except ArmMEAuthError:
@@ -395,6 +397,27 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
     def _check_start(self) -> None:
         """Check the subscription or first state and any early worker exit."""
         if (
+            self._https is None
+            and self.entry.data is self._bound
+            and self.entry.options is self._options
+            and not self.hass.is_stopping
+        ):
+            # Only native monitoring depends on the broker. A side listener
+            # must never reauthenticate or reload a working HTTPS entry.
+            if self._startup_failure == "broker_bad_credentials":
+                raise ConfigEntryAuthFailed(
+                    translation_domain=DOMAIN,
+                    translation_key="mqtt_broker_bad_credentials",
+                )
+            if (
+                self._startup_failure == "broker_server_unavailable"
+                and not self.panel_monitoring
+            ):
+                raise ConfigEntryNotReady(
+                    translation_domain=DOMAIN,
+                    translation_key="mqtt_broker_server_unavailable",
+                )
+        if (
             self.entry.data is not self._bound
             or self.entry.options is not self._options
             or self.hass.is_stopping
@@ -407,9 +430,8 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             )
 
     async def _check_access(self, _: datetime) -> None:
-        if self._stop.is_set() or self._checking:
+        if self._stop.is_set() or self.auth.access_lock.locked():
             return
-        self._checking = True
         try:
             current = await self._resolve()
             if (
@@ -438,8 +460,6 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                     self._ended(False, reason=FailureReason.DEVICE_MISSING)
                 else:
                     self._ended(False, reason=FailureReason.ACCESS_CHECK_FAILED)
-        finally:
-            self._checking = False
 
     def _watch(self) -> None:
         """Only this thread consumes and closes the blocking SDK iterator."""
@@ -664,6 +684,10 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             )
         self._stop.set()
         self._ready.set()
+        if not self._started and detail in BROKER_REFUSALS:
+            # No subscription or PIN was sent. Don't create a false session
+            # incident or mark a working HTTPS grant as invalid.
+            return
         if self._https:
             # Do not mutate the entry, reload HTTPS or retry an uncertain PIN.
             # This independent guard survives restarts until the user opts out.
@@ -727,6 +751,10 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         """Do not let a previous connection race a reload or leave Paho running."""
         self._stop.set()
         self._ready.set()
+        # A scheduled list_devices() call may still be rotating the account
+        # grant. Finish persisting it before Core detaches the HTTP session.
+        async with self.auth.access_lock:
+            pass
         if self._worker.ident is None:
             if self._trace:
                 self._trace.record("stopped")

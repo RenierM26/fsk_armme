@@ -155,6 +155,15 @@ async def async_get_config_entry_diagnostics(
     if entry.state is not ConfigEntryState.LOADED:
         return common
     coordinator = entry.runtime_data
+    auth = coordinator.client.auth_diagnostics
+    common["https_auth"] = {
+        "last_grant_type": auth.last_grant_type,
+        "access_expires_at": auth.access_expires_at,
+        "refresh_expires_at": auth.refresh_expires_at,
+        "last_refresh_at": auth.last_refresh_at,
+        "password_logins": auth.password_logins,
+        "refreshes": auth.refreshes,
+    }
     capability = coordinator.capability
     common["account_transport"] = (
         "https" if coordinator.device.is_rest is True else "unknown"

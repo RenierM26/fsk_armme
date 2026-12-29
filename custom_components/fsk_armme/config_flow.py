@@ -46,6 +46,7 @@ from .api import (
     partition_number,
     whole_number,
 )
+from .auth import refresh_data
 from .const import (
     COMMUNICATOR_INTERVAL,
     CONF_AUTOMATIC,
@@ -430,6 +431,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_DEVICE_NAME: device.name,
                         CONF_USERNAME: self._username,
                         CONF_PASSWORD: self._password,
+                        **refresh_data(self._client),
                         **({CONF_PANEL_CODE: code} if code else {}),
                     },
                     options={
@@ -546,6 +548,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 data = {
                     CONF_USERNAME: self._username,
                     CONF_PASSWORD: self._password,
+                    **refresh_data(self._client),
                     CONF_PANEL_CODE: user_input[CONF_PANEL_CODE],
                     CONF_DEVICE_ID: device.device_id,
                     CONF_DEVICE_SERIAL: self._devices[selected].serial_no,
@@ -629,7 +632,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @callback
     def _reconfigure(
-        self, entry: ArmmeConfigEntry, updates: dict[str, str]
+        self, entry: ArmmeConfigEntry, updates: Mapping[str, str | float | None]
     ) -> ConfigFlowResult:
         """Apply credentials and confirmation together, never to a newer incident."""
         if (
@@ -748,7 +751,11 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 ):
                     errors["base"] = "device_missing"
                 else:
-                    data = {**entry.data, CONF_PASSWORD: password}
+                    data = {
+                        **entry.data,
+                        CONF_PASSWORD: password,
+                        **refresh_data(self._client),
+                    }
                     data.pop(CONF_MQTT_BLOCK, None)
                     data.pop(CONF_PANEL_CODE, None)
                     if code:
@@ -816,6 +823,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 device = self._devices[str(entry.data[CONF_DEVICE_ID])]
                 updates = {
+                    **refresh_data(self._client),
                     CONF_PASSWORD: password,
                     CONF_PANEL_CODE: code,
                     CONF_DEVICE_SERIAL: device.serial_no,

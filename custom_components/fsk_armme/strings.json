@@ -560,6 +560,21 @@
     "mqtt_connection_refused": {
       "message": "The ArmME MQTT broker refused the connection. Check the account and broker access."
     },
+    "mqtt_broker_bad_credentials": {
+      "message": "The ArmME MQTT broker rejected the account email or password. Reauthenticate with the current account password. This is not a panel code refusal."
+    },
+    "mqtt_broker_not_authorized": {
+      "message": "The account is not authorized to connect to the ArmME MQTT broker. Check broker access with your provider."
+    },
+    "mqtt_broker_server_unavailable": {
+      "message": "The ArmME MQTT broker is temporarily unavailable. No panel code was sent."
+    },
+    "mqtt_broker_invalid_client_id": {
+      "message": "The ArmME MQTT broker rejected the client identifier. Check the integration version and broker compatibility."
+    },
+    "mqtt_broker_unsupported_protocol": {
+      "message": "The ArmME MQTT broker rejected MQTT 3.1.1. Check broker compatibility with your provider."
+    },
     "mqtt_subscription_failed": {
       "message": "Home Assistant could not request the ArmME MQTT subscriptions. Check connectivity to the broker."
     },

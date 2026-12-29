@@ -73,9 +73,9 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-This PR pins the [pyfskelec event-listener preview](https://github.com/RenierM26/pyfskelec/commit/8ed0cc21fb4eabbdb530bc1d0c77ae07b7c2baaf)
-by commit and archive hash. The published 0.3.11 package lacks the new
-event API. Install this branch's dependencies before restarting Core.
+Home Assistant installs [pyfskelec 0.3.12](https://pypi.org/project/pyfskelec/0.3.12/)
+with its async and MQTT extras. This replaces the PR preview archive.
+Keep the existing entry when upgrading.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
@@ -96,6 +96,30 @@ device identifier, entity unique IDs, partition option and polling interval.
 Do not remove and re-add the panel. Under **Configure**, changing the selected
 partition changes which zones the existing zone entities and bypass switches
 refer to. Review any automations using them before changing partitions.
+
+## Account authentication
+
+After sign-in, the integration saves the HTTPS refresh token and its expiry
+(if supplied) with the credentials in that panel's Home Assistant config
+entry. It does not store the access token or the full server response.
+**Protect your Home Assistant configuration and backups as credentials.**
+No separate token file or manual migration is needed.
+
+On reload or restart, the integration tries the saved refresh token first.
+An older entry without a usable token signs in with its stored password.
+An expired or explicitly rejected refresh token allows one password login
+during setup. A temporary failure does not erase the token or trigger a
+password retry. The integration saves a replacement even when the following
+read fails or is cancelled. It never retries an alarm command.
+
+MQTT still needs the account email and password on each new connection.
+If the optional listener reports `broker_bad_credentials`, HTTPS can keep
+working. Use **Reconfigure** to update the password, then explicitly enable
+the listener again. A broker refusal never clears the HTTPS login.
+Loaded HTTPS entries include `https_auth` in **Download diagnostics**: the last
+grant type, expiry and last refresh times (Unix seconds, or null if unknown),
+and successful password and refresh counts on the current SDK client.
+No token values are included.
 
 ## ArmME MQTT
 
@@ -222,7 +246,13 @@ A disconnect makes live MQTT readings unavailable. Local monitoring status and
 the previous communicator change time remain visible. A connection lost after the
 first **communicator-only** reading can restart after 30 seconds with fresh
 discovery and an empty cache, even if the connection drops during setup.
-Broker failures before the first reading and refusals stop monitoring.
+If the broker explicitly reports **server unavailable** during setup,
+Home Assistant retries only communicator-only monitoring (no panel code).
+Other broker refusals stop that attempt. **Bad credentials** prompts for
+reauthentication on a native MQTT entry; **not authorized** means check
+broker permissions, not necessarily your password. A rejected client ID or
+unsupported protocol points to compatibility. No panel code is sent on
+a refused broker connection.
 Access is rechecked every two minutes. A failed check or a changed partition
 or role stops monitoring; a different order of the same assignments does not.
 If a panel code was used, automatic reconnect is blocked after an unexpected
@@ -649,8 +679,9 @@ recovery steps below. The issue clears after a successful first refresh.
 
 **The internet connection dropped.** If the connection fails
 while renewing a token, checking command capabilities or connecting for
-Open, entities become unavailable. The next scheduled poll signs in again
-and checks the panel identity and partition access before reading status.
+Open, entities become unavailable. The next scheduled poll starts a fresh
+client using the saved refresh token when available. It rechecks panel identity
+and partition access before reading status and refreshes communicator data.
 During setup, Home Assistant schedules its own retry. Neither case creates
 a new Repair. Commands are never queued for later.
 

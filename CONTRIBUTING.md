@@ -12,10 +12,8 @@ capability or eligible target never overrides application permissions.
 
 From the repository root, use Python 3.14 in a fresh virtual environment.
 The test requirements and integration manifest both pin
-[pyfskelec 8ed0cc2](https://github.com/RenierM26/pyfskelec/commit/8ed0cc21fb4eabbdb530bc1d0c77ae07b7c2baaf)
-with the async and MQTT extras for this preview. The event listener needs
-the new API, not the published 0.3.11 wheel. Keep the archive hashes in sync
-and replace both pins with the published SDK version before release.
+[pyfskelec 0.3.12](https://pypi.org/project/pyfskelec/0.3.12/)
+with the async and MQTT extras. Keep these pins identical.
 Tests run the integration and the installed SDK
 against the **loopback simulator** in
 [`tests/conftest.py`](tests/conftest.py). No cloud login, real panel or
