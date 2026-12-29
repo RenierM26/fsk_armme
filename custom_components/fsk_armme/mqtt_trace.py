@@ -3,7 +3,13 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 
-from pyfskelec import MqttConnectionRefusedError, MqttRefusalReason, PartitionStatus
+from pyfskelec import (
+    MqttConnectionRefusedError,
+    MqttFailureReason,
+    MqttRefusalReason,
+    MqttRequestError,
+    PartitionStatus,
+)
 from pyfskelec.mqtt import (
     ArmMEMqttDiagnostic,
     ArmMEMqttSnapshot,
@@ -21,22 +27,27 @@ from .const import DOMAIN
 EVENT_MQTT = f"{DOMAIN}_mqtt"
 _ATTEMPTS: HassKey[dict[str, dict[str, object]]] = HassKey(f"{DOMAIN}_mqtt_attempts")
 
-# The other SDK request errors share a class. Match only known complete messages;
-# unknown SDK/Paho text must never be relayed to the bus, logs or a download.
+# Keep translations and public reason codes stable. Unknown failures (including
+# callback errors) never expose the SDK's exception text or a broker payload.
 _FAILURES = {
-    "Could not configure the MQTT client": "client_setup",
-    "MQTT broker connection failed": "connection_failed",
-    "MQTT broker rejected the connection": "connection_refused",
-    "MQTT subscription could not be requested": "subscription_failed",
-    "MQTT broker did not accept all requested topics": "subscription_refused",
-    "Could not send MQTT status request": "request_failed",
-    "Timed out waiting for the initial MQTT panel state": "initial_timeout",
-    "MQTT disconnected before the initial panel state": "early_disconnect",
-    "Invalid MQTT panel connection response": "invalid_response",
-    "Invalid MQTT panel state": "invalid_response",
-    "MQTT panel connection refused or closed": "panel_refused_or_closed",
-    "Timed out renewing the MQTT panel connection": "renewal_timeout",
+    reason: reason.value
+    for reason in (
+        MqttFailureReason.CLIENT_SETUP,
+        MqttFailureReason.CONNECTION_FAILED,
+        MqttFailureReason.CONNECTION_REFUSED,
+        MqttFailureReason.SUBSCRIPTION_FAILED,
+        MqttFailureReason.SUBSCRIPTION_REFUSED,
+        MqttFailureReason.REQUEST_FAILED,
+        MqttFailureReason.INITIAL_TIMEOUT,
+        MqttFailureReason.EARLY_DISCONNECT,
+        MqttFailureReason.INVALID_RESPONSE,
+        MqttFailureReason.PANEL_REFUSED_OR_CLOSED,
+        MqttFailureReason.RENEWAL_TIMEOUT,
+    )
 }
+_FAILURES[MqttFailureReason.INVALID_STATE] = "invalid_response"
+_FAILURES[MqttFailureReason.INVALID_PACKET] = "invalid_response"
+_FAILURES[MqttFailureReason.UNEXPECTED_STATE] = "invalid_response"
 
 # Only a typed, known negative CONNACK proves no panel request was sent.
 _BROKER_FAILURES: dict[MqttRefusalReason, str] = {
@@ -113,8 +124,18 @@ _SETTINGS_FIELDS = (
 )
 
 
-def startup_details(report: ArmMEMqttStartup) -> dict[str, bool | int]:
-    """Expose the SDK's fixed milestones, including zero counts on a timeout."""
+def startup_details(
+    report: ArmMEMqttStartup, *, native_panel: bool = False
+) -> dict[str, bool | int]:
+    """Preserve the first decoded state milestone without publishing its rows."""
+    # Native startup historically counted the first decoded panel state even
+    # if HA filtered it out. A non-ACK reply proves the SDK decoded state.
+    # Keep that milestone on timeout; live counters measure scoped deliveries.
+    filtered_first = int(
+        native_panel
+        and not report.messages_decoded
+        and report.panel_replies > report.panel_acknowledgements
+    )
     return {
         "connack_accepted": report.connack_accepted,
         "suback_accepted": report.suback_accepted,
@@ -122,9 +143,9 @@ def startup_details(report: ArmMEMqttStartup) -> dict[str, bool | int]:
         "messages_received": report.messages_received,
         "messages_retained": report.messages_retained,
         "messages_before_request": report.messages_before_request,
-        "messages_decoded": report.messages_decoded,
+        "messages_decoded": report.messages_decoded + filtered_first,
         "messages_diagnostic": report.messages_diagnostic,
-        "messages_ignored": report.messages_ignored,
+        "messages_ignored": report.messages_ignored - filtered_first,
     }
 
 
@@ -172,7 +193,9 @@ def failure_code(error: Exception) -> str:
     """Categorize a known SDK failure without exporting exception details."""
     if isinstance(error, MqttConnectionRefusedError):
         return _BROKER_FAILURES.get(error.reason, "connection_refused")
-    return _FAILURES.get(str(error), "mqtt_stopped")
+    if isinstance(error, MqttRequestError):
+        return _FAILURES.get(error.failure_reason, "mqtt_stopped")
+    return "mqtt_stopped"
 
 
 @callback
@@ -228,6 +251,9 @@ class MqttTrace:
         return {
             **startup_details(report),
             "panel_request_queued": report.panel_request_queued,
+            "panel_request_pending": report.panel_request_pending,
+            "panel_request_answered": report.panel_request_answered,
+            "panel_replies": report.panel_replies,
             "settings_request_queued": report.settings_request_queued,
             "panel_connection_report": panel,
             "panel_acknowledgements": report.panel_acknowledgements,
@@ -241,7 +267,7 @@ class MqttTrace:
             return
         previous, self.live = self.live, report
         if (
-            self.panel_monitoring
+            self.emit_alarms
             and report.panel_acknowledgements > previous.panel_acknowledgements
         ):
             self.record("panel_acknowledged")

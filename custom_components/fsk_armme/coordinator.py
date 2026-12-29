@@ -22,7 +22,6 @@ from pyfskelec import (
     PanelOpenNotSentError,
     PanelOpenRejectedError,
     PanelSessionError,
-    PartitionAccess,
     PartitionMode,
     PartitionStateRejectedError,
     PartitionStatus,
@@ -572,27 +571,19 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Commit one scoped batch only after confirmed Close and an entry check."""
         pending = self.auth.data.get(CONF_PENDING_ASSIGNMENT)
         recovering = self._recovering
-        device = self.device
-        if recovering:
-            # _check_primary_access already verified this grant. Narrow only the
-            # SDK read scope: zone_partitions alone does not filter bulk alarms
-            # or prevent individual status requests for the other partitions.
-            device = replace(
-                device, partition_access=[PartitionAccess(self.partition, role=0)]
-            )
         poll_wifi = self.wifi.enabled and not pending and not recovering
         requested: WifiMode = self.wifi.due() if poll_wifi else "off"
         with self.auth.track():
             batch = await self.client.read_panel(
-                device,
+                self.device,
                 pin,
                 partition=self.partition,
                 capability=self.capability,
                 names=self.names,
                 include_zone_assignments=self._refresh_links and not recovering,
-                zone_partitions=(self.partition,)
-                if recovering
-                else self._zone_partitions,
+                # Probe the primary only, without inventing a different account grant.
+                partitions=(self.partition,) if recovering else None,
+                zone_partitions=None if recovering else self._zone_partitions,
                 wifi=requested,
             )
         if (

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Use [pyfskelec 0.5.0](https://pypi.org/project/pyfskelec/0.5.0/) to
+  verify MQTT device identity, filter partitions before startup, classify
+  broker failures and limit HTTPS recovery to a primary-only read. No
+  configuration or entity ID changes are required.
+- Track the latest MQTT panel request independently of earlier replies.
+  An unanswered renewal now blocks PIN replay across clean reloads in
+  both modes, even with reports off. Confirm the old session has ended,
+  then use **Reconfigure** for native MQTT or switch the HTTPS listener
+  **Off** and save before opting in again.
+
 - Rename the HTTPS **Active communication path** sensor to **Confirmed
   communication link**. A connected Wi-Fi server link does not establish the
   active route. Existing entity IDs and the raw `wifi` state are unchanged;
@@ -24,9 +34,6 @@
 - Keep open Configure and MQTT Reconfigure forms valid across routine HTTPS
   token rotation. Credential, identity and permission changes still invalidate
   stale selections.
-- Use [pyfskelec 0.4.0](https://pypi.org/project/pyfskelec/0.4.0/)
-  for async and MQTT monitoring. The SDK no longer infers an active route
-  from an HTTPS Wi-Fi connection. No configuration changes are required.
 - [Resume HTTPS sign-in](README.md#account-authentication) from a refresh
   token stored with the entry credentials. Save rotations even after a
   failed read or cancellation, drain in-flight account checks on unload,
