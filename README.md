@@ -13,10 +13,11 @@ Neither requires a local broker.
 
 [![Open FSK ArmME in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=RenierM26&repository=fsk_armme&category=integration)
 
-**[Release 0.4.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.4.0)**
-requires **Home Assistant Core 2026.12.3 or later** and an enabled ArmME
-panel with HTTPS support. MQTT monitoring and the new network diagnostics
-described below are not part of 0.4.0.
+**[Release 0.5.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.5.0)**
+requires **Home Assistant Core 2026.12.3 or later**. The ArmME account
+determines whether each device uses HTTPS or read-only MQTT. Existing HTTPS
+entries keep their monitoring settings. To try automatic partition discovery
+or the optional MQTT listener, open **Configure**.
 
 **Breaking change when upgrading from 0.4.0, including manual entries:**
 Even with automatic discovery off, zones the panel explicitly excludes from
@@ -26,8 +27,8 @@ immediately. They are not deleted or renumbered. Before updating, check
 automations, scripts, dashboards and helpers that depend on these entities.
 Keep the same entry and primary partition.
 
-**Upgrading to 0.4.0?** [Update the integration](#installation-and-upgrades)
-and keep your existing entry. [Automatic status recovery](#session-recovery)
+[Update the integration](#installation-and-upgrades) and restart Home Assistant.
+[Automatic status recovery](#session-recovery)
 is optional. Choose **Configure → Confirmed session timeout** only if you
 know the maximum session lifetime for your panel. Existing session blocks
 still require one manual confirmation after you verify the session ended.
@@ -74,8 +75,7 @@ Choose **one** installation method:
   Don't mix files from different versions.
 
 Home Assistant installs [pyfskelec 0.5.0](https://pypi.org/project/pyfskelec/0.5.0/)
-with the async and MQTT extras. If you're upgrading from the preview,
-keep your existing entry.
+with the async and MQTT extras. No manual SDK installation is needed.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**

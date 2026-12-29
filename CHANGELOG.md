@@ -2,38 +2,74 @@
 
 ## Unreleased
 
-- Use [pyfskelec 0.5.0](https://pypi.org/project/pyfskelec/0.5.0/) to
-  verify MQTT device identity, filter partitions before startup, classify
-  broker failures and limit HTTPS recovery to a primary-only read. No
-  configuration or entity ID changes are required.
-- Track the latest MQTT panel request independently of earlier replies.
-  An unanswered renewal now blocks PIN replay across clean reloads in
-  both modes, even with reports off. Confirm the old session has ended,
-  then use **Reconfigure** for native MQTT or switch the HTTPS listener
-  **Off** and save before opting in again.
-- Keep the final MQTT diagnostics and `stopped` event in sync with the PIN
-  guard when a renewal or reply completes during unload. Document the SDK
-  counter limitation for acknowledgements with filtered partition rows.
+## [0.5.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.5.0) — 2026-12-29
 
-- Rename the HTTPS **Active communication path** sensor to **Confirmed
-  communication link**. A connected Wi-Fi server link does not establish the
-  active route. Existing entity IDs and the raw `wifi` state are unchanged;
-  review automations that used this as a failover signal. Native MQTT still
-  requires an explicit active-link report.
-- Clear the masked SIM sensor when the communicator explicitly clears its
-  only reading, without publishing a new MQTT event.
-- Use the SDK's single 15-second post-connect deadline for native MQTT
-  startup, including when the first rows are outside the account's access.
+### Upgrading from 0.4.0
 
-- Report a single generic `ready` when only a private reading starts native
-  monitoring. Keep private values and field names out of MQTT reports.
-- Block automatic replays of an unanswered MQTT listener PIN, including on
-  HTTPS label reloads. To retry, turn the listener off, save, confirm the
-  previous session ended, then opt in again.
-- Wait for authorized data before reporting MQTT readiness without extending
-  native startup. Keep snapshot counts and timestamps current even with
-  status events disabled. Explain which partitions can send alarm events in
-  Configure and the [listener guide](README.md#mqtt-events-alongside-https).
+- **Breaking change, including manual entries:** If the panel explicitly
+  excludes a zone from a partition, its zone sensors and, on the primary,
+  its bypass switch can become unavailable at the first assignment check.
+  No IDs are deleted or renumbered. Review affected automations, scripts,
+  dashboards and helpers before upgrading.
+- Update in Marketplace/HACS or replace the entire `custom_components/fsk_armme`
+  directory and restart Home Assistant. Keep your entry and primary partition.
+  The minimum remains **Home Assistant Core 2026.12.3**. Home Assistant
+  installs [pyfskelec 0.5.0](https://pypi.org/project/pyfskelec/0.5.0/) automatically.
+- Existing HTTPS entries keep their monitoring settings and control limits.
+  Automatic discovery and the MQTT event listener are opt-in for these entries.
+  See [installation and upgrades](README.md#installation-and-upgrades).
+- **PR #21 previews only:** Retired MQTT overrides do not enable the new
+  listener. If you selected MQTT only for an HTTPS panel, confirm the old
+  session ended, then use **Reconfigure** to resume HTTPS in Monitor only.
+
+### HTTPS partitions, zones and controls
+
+- On HTTPS panels without zone assignment support, automatic discovery
+  requests the primary zone list once per poll instead of fetching and
+  repeating it for every partition.
+  Explicit manual feeds, alarm monitoring and bypass targets are unchanged.
+  [Review old automatic copies](README.md#monitoring-options) before updating:
+  they stop reporting but are not deleted or reassigned.
+- Add automatic HTTPS discovery for [#19](https://github.com/RenierM26/fsk_armme/issues/19)
+  with the panel inventory introduced in
+  [pyfskelec 0.3.10](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.10).
+  Discover assigned partitions, zone membership and named Stay profiles in
+  one guarded session per poll. Combine newly discovered activity only with
+  explicit shared identity. Keep existing scoped IDs, names and visibility.
+  Add redacted discovery counts.
+- Offer Monitor only, Arm only and Full where supported rather than per-profile
+  options. On individual-status panels only verified arming is supported.
+  New automatic entries default to monitoring. Existing entries keep their
+  settings and restrictions; opt in under Configure.
+
+- Use each partition's alarm for Stay. Arm home selects Stay 1, and the
+  admin-only numbered action still targets the alarm. Automatic discovery
+  reports profile names and flags on the alarm instead of adding separate
+  buttons and binary sensors. [Migrate preview references](README.md#numbered-stay-profiles)
+  before updating. Existing alarm IDs and control policies are unchanged.
+
+- Use the [SDK single-partition reader](https://github.com/RenierM26/pyfskelec/pull/42)
+  on HTTPS panels without bulk status that advertise individual status
+  ([#19](https://github.com/RenierM26/fsk_armme/issues/19)). Monitor the
+  configured primary and accessible extras by their actual numbers. The
+  diagnostic download includes the
+  advertised status flags and the last successful read route.
+- Recheck primary access on the single-partition route after 15 minutes,
+  even without extra partitions. A denied primary stops the whole batch
+  before opening a session. Recheck after five minutes on the existing login.
+
+- Limit automatic recovery to the verified primary and skip unsupported zone
+  reads. Check returning zone feeds before publishing them, keep Wi-Fi status
+  between refreshes, and offer manual monitoring when the panel doesn't
+  advertise the capabilities needed for discovery.
+- Reuse the SDK view until readings, scope or metadata change. Verified
+  HTTPS commands check capabilities once instead of twice. Each still
+  checks identity, labels, access and local policy before opening the
+  panel and verifies the requested state after a write. Home Assistant
+  enforces its own permissions and Wi-Fi scan limits.
+
+### Authentication and MQTT monitoring
+
 - Keep open Configure and MQTT Reconfigure forms valid across routine HTTPS
   token rotation. Credential, identity and permission changes still invalidate
   stale selections.
@@ -47,8 +83,16 @@
   prompts for reauthentication. Broker refusals never reset HTTPS. Core
   can retry a broker-unavailable refusal for PIN-free native monitoring.
 
-- Fix Device info to show the communicator firmware instead of a panel
-  version or date. Refresh it from existing HTTPS or MQTT readings.
+- Add [read-only cloud MQTT monitoring](README.md#armme-mqtt) for explicitly
+  non-REST devices. The default requires no panel code. Opt in to panel
+  monitoring for partition states and panel-wide zone activity. A failed
+  PIN session blocks unattended reconnect until reconfigured.
+- Show the transport and device ID before requesting a panel code. Handle
+  MQTT shutdown during reload and reconnect after a first communicator-only
+  reading. Reordering unchanged partition assignments does not interrupt monitoring.
+- Report cellular and Wi-Fi link data and firmware from MQTT. The optional
+  masked SIM suffix is off by default. Never infer an active SIM.
+
 - Follow the app's account transport selection. On MQTT devices, opt in
   to [event reports](README.md#mqtt-event-reports) and startup counters in
   `fsk_armme_mqtt` and `last_mqtt` diagnostics. Listen passively for Settings,
@@ -63,70 +107,39 @@
   subscriptions and state. See `last_mqtt.live` for ongoing counts, including
   ignored messages. The HTTPS listener can optionally use a wildcard for this
   communicator or request settings once at startup. Both are off by default.
-- **PR #21 previews only:** old options do not enable the new listener.
-  To restore an MQTT-only override, verify the old session ended and use
-  Reconfigure. HTTPS resumes in Monitor only.
 
-- **Breaking change for existing manual entries upgrading from 0.4.0:**
-  Explicit partition exclusions apply even with automatic discovery off.
-  Previously available zone sensors and primary bypass switches can become
-  unavailable immediately. No IDs are deleted or renumbered. Review affected
-  automations, scripts, dashboards and helpers before upgrading.
-- Limit automatic recovery to the verified primary and skip unsupported zone
-  reads. Check returning zone feeds before publishing them, keep Wi-Fi status
-  between refreshes, and offer manual monitoring when the panel doesn't
-  advertise the capabilities needed for discovery.
+- Track the latest MQTT panel request independently of earlier replies.
+  An unanswered renewal now blocks PIN replay across clean reloads in
+  both modes, even with reports off. Confirm the old session has ended,
+  then use **Reconfigure** for native MQTT or switch the HTTPS listener
+  **Off** and save before opting in again.
+- Keep the final MQTT diagnostics and `stopped` event in sync with the PIN
+  guard when a renewal or reply completes during unload. Document the SDK
+  counter limitation for acknowledgements with filtered partition rows.
 
-- Reuse one SDK view across listeners until readings, scope or metadata
-  change. With [pyfskelec 0.3.11](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.11),
-  verified HTTPS commands check capabilities once instead of twice. Each
-  command still checks identity, labels, access and local policy before
-  opening the panel and verifies the requested state after a write.
+- Clear the masked SIM sensor when the communicator explicitly clears its
+  only reading, without publishing a new MQTT event.
+- Use the SDK's single 15-second post-connect deadline for native MQTT
+  startup, including when the first rows are outside the account's access.
 
-- Use the SDK for HTTPS identity checks, partition and zone status,
-  supported modes, Stay flags, bypass eligibility and Wi-Fi scan dispatch.
-  Home Assistant still applies its own permissions and scan limits.
+- Report a single generic `ready` when only a private reading starts native
+  monitoring. Keep private values and field names out of MQTT reports.
+- Block automatic replays of an unanswered MQTT listener PIN, including on
+  HTTPS label reloads. To retry, turn the listener off, save, confirm the
+  previous session ended, then opt in again.
+- Wait for authorized data before reporting MQTT readiness without extending
+  native startup. Keep snapshot counts and timestamps current even with
+  status events disabled. Explain which partitions can send alarm events in
+  Configure and the [listener guide](README.md#mqtt-events-alongside-https).
 
-- Use each partition's alarm for Stay. Arm home selects Stay 1, and the
-  admin-only numbered action still targets the alarm. Automatic discovery
-  reports profile names and flags on the alarm instead of adding separate
-  buttons and binary sensors. [Migrate preview references](README.md#numbered-stay-profiles)
-  before updating. Existing alarm IDs and control policies are unchanged.
+### Diagnostics and connectivity
 
-- On HTTPS panels without zone assignment support, automatic discovery
-  requests the primary zone list once per poll instead of fetching and
-  repeating it for every partition. This uses selective reads from
-  [pyfskelec 0.3.11](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.11).
-  Explicit manual feeds, alarm monitoring and bypass targets are unchanged.
-  [Review old automatic copies](README.md#monitoring-options) before updating:
-  they stop reporting but are not deleted or reassigned.
-- Add automatic HTTPS discovery for [#19](https://github.com/RenierM26/fsk_armme/issues/19)
-  with the panel inventory introduced in
-  [pyfskelec 0.3.10](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.10).
-  Discover assigned partitions, zone membership and named Stay profiles in
-  one guarded session per poll. Combine newly discovered activity only with
-  explicit shared identity. Keep existing scoped IDs, names and visibility.
-  Add redacted discovery counts.
-- Offer Monitor only, Arm only and Full where supported rather than per-profile
-  options. On individual-status panels only verified arming is supported.
-  New automatic entries default to monitoring. Existing entries keep their
-  settings and restrictions; opt in under Configure. No change to MQTT.
-- Show monitoring mode, the latest failure reason and outage timing in
-  [Monitoring status](README.md#monitoring-health). Add setup, session wait
-  and HTTPS partition coverage details to support downloads. Device downloads
-  also count disabled, unavailable, unknown and reporting entities by platform.
-  No new panel requests or subscriptions.
-- Use the [SDK single-partition reader](https://github.com/RenierM26/pyfskelec/pull/42)
-  on HTTPS panels without bulk status that advertise individual status
-  ([#19](https://github.com/RenierM26/fsk_armme/issues/19)). Monitor the
-  configured primary and accessible extras by their actual numbers. The
-  diagnostic download includes the
-  advertised status flags and the last successful read route.
-- Recheck primary access on the single-partition route after 15 minutes,
-  even without extra partitions. A denied primary stops the whole batch
-  before opening a session. Recheck after five minutes on the existing login.
-- Refresh MQTT panel firmware and configuration version on successful
+- Show communicator firmware rather than the panel version or date in
+  Device info. Update MQTT panel firmware and configuration version during
   account checks without counting them as communicator activity.
+- Use the SDK to verify MQTT device identity, scope partitions before
+  startup and classify broker failures. An acknowledgement does not
+  establish that an authorized state was delivered.
 
 - Add [monitoring health](README.md#monitoring-health) for both transports,
   optional panel details, communicator AC failure and separate outcomes for
@@ -135,32 +148,32 @@
 - Expand diagnostic downloads with local timing, software versions, recovery
   and cache information without credentials, device identifiers, addresses,
   Wi-Fi network names or alarm activity.
-- Include the [SDK 0.3.8](https://github.com/RenierM26/pyfskelec/releases/tag/0.3.8)
-  MQTT disconnect fix that prevents an automatic PIN retry during reload.
-- Add [read-only cloud MQTT monitoring](README.md#armme-mqtt) for explicitly
-  non-REST devices. The default requires no panel code. Opt in to panel
-  monitoring for partition states and panel-wide zone activity. A failed
-  PIN session blocks unattended reconnect until reconfigured.
-- Show the transport and device ID before requesting a panel code. Handle
-  MQTT shutdown during reload and reconnect after a first communicator-only
-  reading. Reordering unchanged partition assignments does not interrupt monitoring.
-- Report cellular and Wi-Fi link data and firmware from MQTT. The optional
-  masked SIM suffix is off by default. Never infer an active SIM.
+
+- Show monitoring mode, the latest failure reason and outage timing in
+  [Monitoring status](README.md#monitoring-health). Add setup, session wait
+  and HTTPS partition coverage details to support downloads. Device downloads
+  also count disabled, unavailable, unknown and reporting entities by platform.
+  No new panel requests or subscriptions.
+
+- Rename the HTTPS **Active communication path** sensor to **Confirmed
+  communication link**. A connected Wi-Fi server link does not establish the
+  active route. Existing entity IDs and the raw `wifi` state are unchanged;
+  review automations that used this as a failover signal. Native MQTT still
+  requires an explicit active-link report.
+
 - Add opt-in local IPv4, gateway and netmask sensors to HTTPS monitoring,
   with or without signal scans. Addresses and SIM suffixes can be recorded
   in Home Assistant history when enabled.
 - Add optional [Wi-Fi diagnostics](README.md#monitoring-options). **Status only**
-  distinguishes router and server connections, reports Wi-Fi as the indicated
-  path only with a confirmed server link, and shows Wi-Fi support, Wi-Fi
-  enabled and Sigfox enabled. **Status and signal bars** also scans for the
+  distinguishes router and server connections and shows Wi-Fi support,
+  Wi-Fi enabled and Sigfox enabled. **Status and signal bars** also scans for the
   configured network. Missing readings do not imply cellular failover.
 - Keep the 15-minute scan limit across entry reloads and failed session
   closures. Keep unexpired bars when status expires during a normal poll.
   Expire old bars locally even between polls. A cancelled replacement scan
   does not renew a previous reading.
-- No upgrade steps. Diagnostics default to **Off**. Existing entity IDs,
-  automations, permissions, commands and recovery are unchanged. Enabling
-  diagnostics adds requests inside normal primary polls, not extra sessions.
+- Wi-Fi diagnostics default to **Off**. Enabling them adds requests inside
+  normal primary polls, not extra sessions.
 
 ## [0.4.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.4.0) — 2026-12-26
 
