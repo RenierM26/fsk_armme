@@ -470,3 +470,34 @@ async def test_native_private_readiness(
     else:
         assert events == before
     assert "4321" not in repr(diag["last_mqtt"])
+
+
+@pytest.mark.parametrize("reports", [[], ["updates"], ["settings"]])
+async def test_native_sim_only_clear(
+    hass: HomeAssistant,
+    broker: Broker,
+    events: list[dict[str, Any]],
+    reports: list[str],
+) -> None:
+    """Clearing the last private value clears the sensor, not the connection."""
+    broker.messages.put(("Info", b'{"ICC":"89000000000000006783"}'))
+    entry = await enroll(hass, include_sim_suffix=True, mqtt_reports=reports)
+    assert entry.state is ConfigEntryState.LOADED
+    assert reading(hass, "sim_last_four") == "••••6783"
+    before = list(events)
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    summary = diag.get("last_mqtt")
+
+    broker.messages.put(("Info", b'{"ICC":null}'))
+    await eventually(lambda: reading(hass, "sim_last_four") == "unavailable")
+    assert entry.runtime_data.data.communicator.sim_last_four is None
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.last_update_success
+    assert events == before
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag.get("last_mqtt") == summary
+
+    broker.messages.put(("Info", b'{"ICC":"89000000000000004321"}'))
+    await eventually(lambda: reading(hass, "sim_last_four") == "••••4321")
+    assert len(broker.clients) == 1 and not broker.clients[0].disconnect.called
+    assert events == before

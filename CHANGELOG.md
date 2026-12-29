@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clear the masked SIM sensor when the communicator explicitly clears its
+  only reading, without publishing a new MQTT event.
 - Use the SDK's single 15-second post-connect deadline for native MQTT
   startup, including when the first rows are outside the account's access.
 

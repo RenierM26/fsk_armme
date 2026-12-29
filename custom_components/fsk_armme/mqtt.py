@@ -713,7 +713,10 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             self._trace.startup = startup_details(startup)
         if not (snapshot.partitions or snapshot.zones) and (
             (self._https is None and self.panel_monitoring)
-            or snapshot.communicator == MqttCommunicatorStatus()
+            # After startup, an empty communicator can clear the last SIM reading.
+            or (
+                not self._received and snapshot.communicator == MqttCommunicatorStatus()
+            )
         ):
             # The SDK stops waiting at the first raw state. Keep only the
             # remainder of its post-connect budget, even across the handoff

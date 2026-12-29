@@ -257,8 +257,10 @@ are true. Partial radio updates clear it. No fallback or active SIM is inferred.
 
 **Show the last four SIM card digits** is off by default. Enable at setup
 or under **Configure** to see a masked suffix if a valid ICCID is reported.
-This may be stored in Home Assistant history. The complete identifier is
-never published. A suffix is neither a unique identifier nor a slot number.
+An explicit null ICCID makes the sensor unavailable until a valid value
+arrives again. The masked suffix may be stored in Home Assistant history.
+The complete identifier is never published. A suffix is neither a unique
+identifier nor a slot number.
 
 A disconnect makes live MQTT readings unavailable. Local monitoring status and
 the previous communicator change time remain visible. A connection lost after the
