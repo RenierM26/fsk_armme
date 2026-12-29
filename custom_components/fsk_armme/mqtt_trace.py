@@ -131,6 +131,8 @@ def startup_details(
     # Native startup historically counted the first decoded panel state even
     # if HA filtered it out. A non-ACK reply proves the SDK decoded state.
     # Keep that milestone on timeout; live counters measure scoped deliveries.
+    # SDK 0.5.0 counts CON with only filtered PST rows just like CON alone.
+    # Don't infer decoded state from an acknowledgement.
     filtered_first = int(
         native_panel
         and not report.messages_decoded
@@ -261,11 +263,13 @@ class MqttTrace:
         }
 
     @callback
-    def progress(self, report: ArmMEMqttStartup) -> None:
-        """Refresh even ignored traffic without firing an event per packet."""
+    def progress(self, report: ArmMEMqttStartup, *, silent: bool = False) -> None:
+        """Refresh live counters, retaining them only for the final event on drain."""
         if self.finished or self.live is None:
             return
         previous, self.live = self.live, report
+        if silent:
+            return
         if (
             self.emit_alarms
             and report.panel_acknowledgements > previous.panel_acknowledgements

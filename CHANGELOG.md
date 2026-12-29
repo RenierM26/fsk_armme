@@ -11,6 +11,9 @@
   both modes, even with reports off. Confirm the old session has ended,
   then use **Reconfigure** for native MQTT or switch the HTTPS listener
   **Off** and save before opting in again.
+- Keep the final MQTT diagnostics and `stopped` event in sync with the PIN
+  guard when a renewal or reply completes during unload. Document the SDK
+  counter limitation for acknowledgements with filtered partition rows.
 
 - Rename the HTTPS **Active communication path** sensor to **Confirmed
   communication link**. A connected Wi-Fi server link does not establish the

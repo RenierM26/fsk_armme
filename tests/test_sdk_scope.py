@@ -1,5 +1,7 @@
 """Regress the SDK 0.5 boundaries with real watchers and a simulated broker."""
 
+from copy import deepcopy
+from threading import Event
 from typing import Any
 from unittest.mock import patch
 
@@ -14,6 +16,7 @@ import pytest
 
 from custom_components.fsk_armme import mqtt
 from custom_components.fsk_armme.const import CONF_MQTT_BLOCK
+from custom_components.fsk_armme.diagnostics import async_get_config_entry_diagnostics
 from custom_components.fsk_armme.mqtt import listener_blocked
 from custom_components.fsk_armme.mqtt_trace import failure_code, last_attempt
 from homeassistant.core import HomeAssistant
@@ -22,7 +25,7 @@ from .conftest import PANEL, Panel
 
 # The Wi-Fi simulator also exports a "radio" fixture. Bind the MQTT one
 # locally so full-suite collection cannot substitute the recovery clock.
-from .test_app_transport import _https, radio as radio
+from .test_app_transport import _https, _native, radio as radio
 from .test_automatic_recovery import RecoveryClock
 from .test_monitoring import configure
 from .test_mqtt import _PST, _STATUS, Broker, enroll, eventually
@@ -98,6 +101,121 @@ async def test_reload_during_renewal(
         assert await hass.config_entries.async_setup(entry_id) is not native
         await hass.async_block_till_done()
         assert pin_count(radio) == 2 and len(radio.clients) == 1
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["native", "listener"])
+@pytest.mark.parametrize(
+    ("reply", "change"),
+    [(False, None), (True, None), (True, "opt_out"), (True, "credentials")],
+    ids=["queued", "answered", "opted-out", "credentials-replaced"],
+)
+async def test_progress_during_unload(
+    hass: HomeAssistant,
+    panel: Panel,
+    radio: Broker,
+    events: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    native: bool,
+    reply: bool,
+    change: str | None,
+) -> None:
+    """Only unchanged consent permits late renewal progress in the stopped report."""
+    now = 0.0
+    monkeypatch.setattr(sdk_mqtt, "monotonic", lambda: now)
+    radio.messages.put(("Panel", _PST))
+    if native:
+        monitor = await _native(hass, panel, code=True)
+        worker = monitor.runtime_data
+    else:
+        entry = await _https(hass)
+        await configure(hass, entry, mqtt_listener="panel")
+        assert entry.runtime_data.mqtt_listener is not None
+        worker = entry.runtime_data.mqtt_listener
+    await eventually(lambda: events[-1]["event"] == "update")
+    entry_id = worker.entry.entry_id
+    (client,) = radio.clients
+    on_message = client.on_message
+    paused = Event()
+
+    # Hold the broker call, not the HA loop. The real SDK reports progress
+    # only when publish returns or when Paho delivers the acknowledgement.
+    def finish_during_drain(*args: Any, **kwargs: Any) -> Any:
+        paused.set()
+        if not worker._stop.wait(5):
+            raise TimeoutError
+        if reply:
+            return on_message(*args, **kwargs)
+        return client.publish.return_value
+
+    if reply:
+        client.on_message = finish_during_drain
+    else:
+        client.publish.side_effect = finish_during_drain
+    now = 170.0
+    if reply:
+        await eventually(lambda: worker._pin_pending)
+        radio.messages.put(("Panel", _ACK))
+    await eventually(paused.is_set)
+    before = deepcopy(last_attempt(hass, entry_id))
+    assert before is not None and isinstance(before["live"], dict)
+    assert before["live"]["panel_request_pending"] is reply
+    emitted = deepcopy(events)
+    if change == "opt_out":
+        options = dict(worker.entry.options)
+        if native:
+            options["mqtt_reports"] = []
+        else:
+            options["mqtt_listener"] = "off"
+        hass.config_entries.async_update_entry(worker.entry, options=options)
+    elif change == "credentials":
+        hass.config_entries.async_update_entry(
+            worker.entry, data={**worker.entry.data, "password": "changed"}
+        )
+    assert await hass.config_entries.async_unload(entry_id)
+    await hass.async_block_till_done()
+
+    assert bool(worker.entry.data.get(CONF_MQTT_BLOCK)) is (native and not reply)
+    assert listener_blocked(hass, entry_id) is (not native and not reply)
+    assert pin_count(radio) == 2 and len(radio.clients) == 1
+    assert events[:-1] == emitted and events[-1]["event"] == "stopped"
+    details = await async_get_config_entry_diagnostics(hass, worker.entry)
+    final = details["last_mqtt"]
+    assert events[-1] == {"config_entry_id": entry_id, **final}
+    assert final["startup"] == before["startup"]
+    live = final["live"]
+    if change:
+        assert live == before["live"]
+        return
+    assert live["panel_request_pending"] is not reply
+    assert live["panel_request_answered"] is reply
+    assert live["panel_replies"] == 1 + int(reply)
+    assert live["panel_acknowledgements"] == int(reply)
+
+
+async def test_native_ack_with_filtered_state(
+    hass: HomeAssistant,
+    panel: Panel,
+    broker: Broker,
+    events: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ACK with only out-of-scope rows looks like an ACK alone in SDK 0.5."""
+    monkeypatch.setattr(mqtt, "_INITIAL_TIMEOUT", 0.4)
+    panel.devices[0]["PartitionAccess"] = [{"Partition": 2}]
+    broker.messages.put(
+        ("Panel", b'{"CON":{"STA":true,"ERR":0},"PST":[{"IND":7,"STA":512}]}')
+    )
+    entry = await enroll(hass, panel_code=PANEL["panel_code"], mqtt_reports=["updates"])
+    result = last_attempt(hass, entry.entry_id)
+    assert result is not None and result["reason"] == "initial_timeout"
+    assert result["snapshot_count"] == 0 and pin_count(broker) == 1
+    assert not any(e["event"] in ("ready", "update", "alarm") for e in events)
+    live, startup = result["live"], result["startup"]
+    assert isinstance(live, dict) and isinstance(startup, dict)
+    assert live["panel_replies"] == live["panel_acknowledgements"] == 1
+    assert live["messages_ack_only"] == 1
+    assert startup["messages_received"] == 1
+    assert startup["messages_decoded"] == startup["messages_ignored"] == 0
 
 
 def test_mqtt_categories_ignore_exception_text() -> None:

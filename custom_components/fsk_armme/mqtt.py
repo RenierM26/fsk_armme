@@ -550,8 +550,20 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         # Process queued progress even during unload. Only the SDK can tell
         # whether a panel frame answered the latest open or renewal.
         self._pin_pending = report.panel_request_pending
-        if self._trace is not None and self._accepting():
+        if self._trace is None:
+            return
+        if self._accepting():
             self._trace.progress(report)
+        elif (
+            self._stop.is_set()
+            and self.entry.options is self._options
+            and self.entry.data is self._bound
+            and self.entry.unique_id == self.device.serial_no
+            and self._matches_https(self.device)
+        ):
+            # Drain queued counters into the final stopped report only. Never
+            # publish a late acknowledgement or use a superseded subscription.
+            self._trace.progress(report, silent=True)
 
     def _subscribed(self, startup: ArmMEMqttStartup) -> None:
         """Transfer only the broker acknowledgement, never a synthetic reading."""

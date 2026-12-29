@@ -215,6 +215,10 @@ Downloading diagnostics sends no requests.
   new request. `panel_replies` counts valid panel frames, including duplicate
   or out-of-scope rows. They can answer the session without making a row
   visible or firing an alarm. Communicator traffic alone cannot answer it.
+  In both monitoring modes, the final `stopped` event and diagnostics include
+  renewals and replies that finish during shutdown when live reporting is on
+  and consent and access are unchanged. No separate acknowledgement event
+  fires during shutdown.
 - `messages_received`, `messages_ignored` and `panel_acknowledgements`
   keep counting after the first update. Retained, duplicate and unselected
   data can increase the ignored count without firing an event. An
@@ -318,6 +322,13 @@ of received, retained, pre-request, decoded, diagnostic and ignored messages.
 These are startup counts, not lifetime totals. On a native panel timeout,
 `startup.messages_decoded` can count a first decoded state outside the
 selected scope. It does not mean that a usable snapshot arrived.
+
+There is one limit in SDK 0.5.0: a positive acknowledgement (`CON`) in
+the same message as only out-of-scope partition rows (`PST`) looks like
+an acknowledgement alone. If that is the only message before timeout,
+`live.messages_ack_only` is 1 and `startup.messages_decoded` is 0.
+The panel answered, but no authorized state was available. The integration
+cannot count that filtered state separately without a new SDK signal.
 
 With native panel reports enabled, `last_mqtt.live` also shows the request
 status and per-connection counters described [above](#mqtt-events-alongside-https).
