@@ -462,11 +462,19 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   the integration omits their values from diagnostic downloads. No mode
   opens extra sessions or runs Wi-Fi checks during commands or recovery.
 
-**Active communication path** shows **Wi-Fi** only when the panel confirms
-a server link over Wi-Fi. This does not prove other radios are idle. A router
-connection, SIM signal or enabled Sigfox setting alone does not identify the
-route. If the link cannot be confirmed, the sensor is unavailable rather than
-guessing which radio or SIM is in use.
+**Confirmed communication link** shows **Wi-Fi connected (active route
+unknown)** when HTTPS confirms both router and server connections. Wi-Fi
+can be connected while the communicator uses a different radio. HTTPS does
+not report which one is carrying traffic. If the server link is unconfirmed,
+the sensor is unavailable. Neither SIM signal nor Wi-Fi bars establish a
+route. The diagnostic download separates the two connection flags from
+`active_path`, which is `null` for HTTPS.
+
+**Upgrading:** This replaces the HTTPS label **Active communication path**.
+Existing entity IDs and the raw state `wifi` are unchanged. Use that state
+for connectivity only, not for detecting failover. Only [native MQTT](#armme-mqtt)
+can report an active path; the optional event listener does not supply
+HTTPS entity states.
 
 **Wi-Fi signal** shows the configured network's strength in bars (up to four),
 not a percentage or dBm. A signal reading lasts up to 15 minutes independently

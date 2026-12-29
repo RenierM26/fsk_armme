@@ -171,6 +171,7 @@ async def async_get_config_entry_diagnostics(
     health = coordinator.poll_health
     wifi = coordinator.wifi
     snapshot = coordinator.data
+    link = snapshot.wifi if coordinator.last_update_success else None
     return {
         **common,
         "last_update_success": coordinator.last_update_success,
@@ -214,6 +215,10 @@ async def async_get_config_entry_diagnostics(
             "mode": wifi.mode if wifi.enabled else "off",
             "last_check": _time(wifi.checked_at),
             "status": wifi.report.status.value,
+            "router_connected": link.router_connected if link else None,
+            "server_connected": link.server_connected if link else None,
+            # HTTPS has no active-link indicator. Never infer one from LinkStatus.
+            "active_path": None,
             "network": wifi.report.network.value,
             "signal": wifi.signal_result,
             "scan_throttle_remaining_seconds": wifi.scan_wait_seconds,

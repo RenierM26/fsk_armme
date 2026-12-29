@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Rename the HTTPS **Active communication path** sensor to **Confirmed
+  communication link**. A connected Wi-Fi server link does not establish the
+  active route. Existing entity IDs and the raw `wifi` state are unchanged;
+  review automations that used this as a failover signal. Native MQTT still
+  requires an explicit active-link report.
 - Clear the masked SIM sensor when the communicator explicitly clears its
   only reading, without publishing a new MQTT event.
 - Use the SDK's single 15-second post-connect deadline for native MQTT

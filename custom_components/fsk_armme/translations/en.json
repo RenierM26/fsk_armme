@@ -120,7 +120,7 @@
           "read_only": "Block all arm, disarm and bypass commands. Monitoring still uses your saved panel code.",
           "session_timeout": "Choose 30 seconds only if that expiry is confirmed for your panel. Custom numbers are whole minutes (5–1440). After the wait, Home Assistant uses the saved code to check status, never to repeat a command. If unsure, keep manual recovery.",
           "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
-          "wifi_diagnostics": "Check the router and server link every five minutes. Signal bars require a scan every fifteen minutes. Address modes can store the local IP address, gateway and subnet mask in Home Assistant history.",
+          "wifi_diagnostics": "Check router and server connectivity every five minutes, not which link is in use. Signal bars require a scan every fifteen minutes. Address modes can store the local IP address, gateway and subnet mask in Home Assistant history.",
           "extra_partitions": "Adds read-only zone sensors. In manual mode, include a partition here to receive its MQTT alarm events. The primary partition is already included.",
           "control_policy": "Monitor only blocks commands. Arm only blocks disarm and bypass. Full enables verified controls, but individual-status panels only support arming. Keep existing limits preserves earlier restrictions.",
           "mqtt_listener": "Optional second connection to ArmME’s cloud broker using your account credentials. Panel events send your saved panel code and renew about every 170 seconds after a panel reply. In manual mode, MQTT alarms cover only the primary and selected additional partitions, even if HTTPS shows more. Automatic discovery covers all assigned partitions. Listen for fsk_armme_mqtt in Developer tools → Events. After subscribed, the listener waits without a first-event timeout. HTTPS still handles all entities and controls.",
@@ -206,6 +206,12 @@
   },
   "entity": {
     "sensor": {
+      "confirmed_link": {
+        "name": "Confirmed communication link",
+        "state": {
+          "wifi": "Wi-Fi connected (active route unknown)"
+        }
+      },
       "active_path": {
         "name": "Active communication path",
         "state": {
