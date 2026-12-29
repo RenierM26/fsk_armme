@@ -89,12 +89,20 @@ SENSORS = (
 )
 
 
-_ACTIVE_PATH = ArmmeSensorDescription(
+# Keep the existing registry suffix and enum value for HTTPS automations.
+# LinkStatus confirms connectivity, not the active route reported by MQTT.
+_CONFIRMED_LINK = ArmmeSensorDescription(
     key="active_path",
-    translation_key="active_path",
+    translation_key="confirmed_link",
     device_class=SensorDeviceClass.ENUM,
     options=["wifi"],
-    value=lambda data: data.wifi.active_path if data.wifi else None,
+    value=lambda data: (
+        "wifi"
+        if data.wifi is not None
+        and data.wifi.router_connected is True
+        and data.wifi.server_connected is True
+        else None
+    ),
 )
 
 
@@ -337,7 +345,7 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     sensors = [ArmmeSensor(coordinator, description) for description in SENSORS]
     if coordinator.wifi.enabled:
-        sensors.append(ArmmeSensor(coordinator, _ACTIVE_PATH))
+        sensors.append(ArmmeSensor(coordinator, _CONFIRMED_LINK))
     if coordinator.wifi.mode in ("network", "full"):
         sensors.extend(ArmmeSensor(coordinator, item) for item in _NETWORK)
     if coordinator.wifi.scans_enabled:

@@ -46,6 +46,7 @@ from .api import (
     partition_number,
     whole_number,
 )
+from .auth import form_data, refresh_data
 from .const import (
     COMMUNICATOR_INTERVAL,
     CONF_AUTOMATIC,
@@ -56,6 +57,12 @@ from .const import (
     CONF_EXTRA_PARTITIONS,
     CONF_MQTT,
     CONF_MQTT_BLOCK,
+    CONF_MQTT_LISTENER,
+    CONF_MQTT_LISTENER_FILTER,
+    CONF_MQTT_LISTENER_REQUEST_SETTINGS,
+    CONF_MQTT_LISTENER_TOPICS,
+    CONF_MQTT_PREVIEW,
+    CONF_MQTT_REPORTS,
     CONF_OPEN_REJECTED,
     CONF_PANEL_CODE,
     CONF_PARTITION,
@@ -78,9 +85,18 @@ from .const import (
     WIFI_MODES,
 )
 from .coordinator import ArmmeConfigEntry
-from .mqtt import mqtt_device
+from .mqtt import mqtt_device, needs_https_restore
+from .mqtt_trace import DIAGNOSTIC_TOPICS
 from .session_recovery import require_credentials, timeout_seconds
 
+_REPORTS = SelectSelector(
+    SelectSelectorConfig(
+        options=["updates", *(name.lower() for name in DIAGNOSTIC_TOPICS)],
+        multiple=True,
+        mode=SelectSelectorMode.DROPDOWN,
+        translation_key=CONF_MQTT_REPORTS,
+    )
+)
 _SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 _DEFAULT_SECONDS = int(DEFAULT_UPDATE_INTERVAL.total_seconds())
 _DEFAULT_COM = int(COMMUNICATOR_INTERVAL.total_seconds())
@@ -111,6 +127,17 @@ class _ManualSchema(probatio.Schema):
             data = data.copy()
             data[CONF_POLICY] = data.pop(CONF_STAY_ONLY)
         return super().__call__(data, **kwargs)
+
+
+def _listener_off(entry: ArmmeConfigEntry) -> dict[str, Any]:
+    """Never forward replacement HTTPS credentials to a second connection."""
+    options = dict(entry.options)
+    if CONF_MQTT_LISTENER in options:
+        options[CONF_MQTT_LISTENER] = "off"
+    options.pop(CONF_MQTT_LISTENER_TOPICS, None)
+    options.pop(CONF_MQTT_LISTENER_FILTER, None)
+    options.pop(CONF_MQTT_LISTENER_REQUEST_SETTINGS, None)
+    return options
 
 
 def _policy_field(policy: str) -> probatio.Required:
@@ -260,6 +287,9 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     _metadata_pending = False
     _automatic = False
     _mqtt_data: Mapping[str, Any] | None = None
+    _mqtt_options: Mapping[str, Any] | None = None
+    _preview_options: Mapping[str, Any] | None = None
+    _preview_data: Mapping[str, Any] | None = None
 
     async def _discover(self, username: str, password: str) -> str | None:
         """Check the account and keep only eligible devices, never a session."""
@@ -401,9 +431,13 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_DEVICE_NAME: device.name,
                         CONF_USERNAME: self._username,
                         CONF_PASSWORD: self._password,
+                        **refresh_data(self._client),
                         **({CONF_PANEL_CODE: code} if code else {}),
                     },
-                    options={CONF_SIM_SUFFIX: user_input[CONF_SIM_SUFFIX]},
+                    options={
+                        CONF_SIM_SUFFIX: user_input[CONF_SIM_SUFFIX],
+                        CONF_MQTT_REPORTS: user_input.get(CONF_MQTT_REPORTS, []),
+                    },
                 )
         return self.async_show_form(
             step_id="mqtt_device",
@@ -412,6 +446,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 {
                     probatio.Optional(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
                     probatio.Required(CONF_SIM_SUFFIX, default=False): bool,
+                    probatio.Optional(CONF_MQTT_REPORTS): _REPORTS,
                 }
             ),
             errors=errors,
@@ -513,6 +548,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 data = {
                     CONF_USERNAME: self._username,
                     CONF_PASSWORD: self._password,
+                    **refresh_data(self._client),
                     CONF_PANEL_CODE: user_input[CONF_PANEL_CODE],
                     CONF_DEVICE_ID: device.device_id,
                     CONF_DEVICE_SERIAL: self._devices[selected].serial_no,
@@ -584,6 +620,10 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is None:
             self._recovery_guard = entry.data.get(CONF_SESSION_UNCONFIRMED, _NO_SESSION)
             self._rejected_guard = entry.data.get(CONF_OPEN_REJECTED)
+            if needs_https_restore(entry):
+                self._preview_data = entry.data
+                self._preview_options = entry.options
+                return await self._credentials(entry, "reconfigure", user_input)
             if self._recovery_guard is not _NO_SESSION and not require_credentials(
                 entry
             ):
@@ -592,7 +632,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @callback
     def _reconfigure(
-        self, entry: ArmmeConfigEntry, updates: dict[str, str]
+        self, entry: ArmmeConfigEntry, updates: Mapping[str, str | float | None]
     ) -> ConfigFlowResult:
         """Apply credentials and confirmation together, never to a newer incident."""
         if (
@@ -604,7 +644,29 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         data = {**entry.data, **updates}
         data.pop(CONF_SESSION_UNCONFIRMED, None)
         data.pop(CONF_OPEN_REJECTED, None)
-        return self.async_update_reload_and_abort(entry, data=data)
+        if self._preview_options is not None:
+            if (
+                entry.data is not self._preview_data
+                or entry.options is not self._preview_options
+                or CONF_PANEL_CODE not in updates
+            ):
+                return self.async_abort(reason="session_changed")
+            data.pop(CONF_MQTT_BLOCK, None)
+            options = _listener_off(entry)
+            for key in (
+                CONF_MQTT_PREVIEW,
+                "mqtt_panel",
+                "mqtt_events",
+                CONF_SIM_SUFFIX,
+            ):
+                options.pop(key, None)
+            options.update(_policy_options("monitor", True, False))
+            return self.async_update_reload_and_abort(entry, data=data, options=options)
+        if needs_https_restore(entry):
+            return self.async_abort(reason="session_changed")
+        return self.async_update_reload_and_abort(
+            entry, data=data, options=_listener_off(entry)
+        )
 
     async def async_step_confirm_session(
         self, user_input: dict[str, Any] | None = None
@@ -661,8 +723,12 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Never use HTTPS panel validation for broker credentials or resend an old PIN."""
         if user_input is None:
-            self._mqtt_data = entry.data
-        elif entry.data is not self._mqtt_data:
+            self._mqtt_data = form_data(entry.data)
+            self._mqtt_options = entry.options
+        elif (
+            form_data(entry.data) != self._mqtt_data
+            or entry.options is not self._mqtt_options
+        ):
             return self.async_abort(reason="session_changed")
         errors = {}
         if user_input is not None:
@@ -672,7 +738,10 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors[CONF_PANEL_CODE] = "invalid_code"
             elif error := await self._discover(entry.data[CONF_USERNAME], password):
                 errors["base"] = error
-            elif entry.data is not self._mqtt_data:
+            elif (
+                form_data(entry.data) != self._mqtt_data
+                or entry.options is not self._mqtt_options
+            ):
                 return self.async_abort(reason="session_changed")
             else:
                 device = self._devices.get(str(entry.data[CONF_DEVICE_ID]))
@@ -683,13 +752,25 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 ):
                     errors["base"] = "device_missing"
                 else:
-                    data = {**entry.data, CONF_PASSWORD: password}
+                    data = {
+                        **entry.data,
+                        CONF_PASSWORD: password,
+                        **refresh_data(self._client),
+                    }
                     data.pop(CONF_MQTT_BLOCK, None)
                     data.pop(CONF_PANEL_CODE, None)
                     if code:
                         data[CONF_PANEL_CODE] = code
+                    options = dict(entry.options)
+                    if step == "reconfigure":
+                        options[CONF_MQTT_REPORTS] = user_input.get(
+                            CONF_MQTT_REPORTS, []
+                        )
                     return self.async_update_reload_and_abort(
-                        entry, data=data, reload_even_if_entry_is_unchanged=True
+                        entry,
+                        data=data,
+                        options=options,
+                        reload_even_if_entry_is_unchanged=True,
                     )
         return self.async_show_form(
             step_id=step,
@@ -697,6 +778,16 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 {
                     probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
                     probatio.Optional(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
+                    **(
+                        {
+                            probatio.Optional(
+                                CONF_MQTT_REPORTS,
+                                default=list(entry.options.get(CONF_MQTT_REPORTS, [])),
+                            ): _REPORTS
+                        }
+                        if step == "reconfigure"
+                        else {}
+                    ),
                 }
             ),
             errors=errors,
@@ -708,28 +799,32 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         """Do not prefill secrets or switch the existing entry to another panel."""
         if entry.data.get(CONF_MQTT) is True:
             return await self._mqtt_credentials(entry, step, user_input)
+        preview = self._preview_options is not None
+        if preview != needs_https_restore(entry):
+            return self.async_abort(reason="session_changed")
         errors = {}
         fields: dict[probatio.Required, TextSelector | type[bool]] = {
             probatio.Required(probatio.Secret(CONF_PASSWORD)): _SECRET,
             probatio.Required(probatio.Secret(CONF_PANEL_CODE)): _SECRET,
         }
-        if self._recovery_guard is not _NO_SESSION:
+        confirm = preview or self._recovery_guard is not _NO_SESSION
+        if confirm:
             fields[probatio.Required(CONF_SESSION_ENDED, default=False)] = bool
         if user_input is not None:
             password = user_input[CONF_PASSWORD]
             code = user_input[CONF_PANEL_CODE]
-            if (
-                self._recovery_guard is not _NO_SESSION
-                and user_input.get(CONF_SESSION_ENDED) is not True
-            ):
+            if confirm and user_input.get(CONF_SESSION_ENDED) is not True:
                 errors[CONF_SESSION_ENDED] = "confirmation_required"
             elif not valid_panel_code(code):
                 errors[CONF_PANEL_CODE] = "invalid_code"
             elif error := await self._async_validate_credentials(entry, password):
                 errors["base"] = error
+            elif preview != needs_https_restore(entry):
+                return self.async_abort(reason="session_changed")
             else:
                 device = self._devices[str(entry.data[CONF_DEVICE_ID])]
                 updates = {
+                    **refresh_data(self._client),
                     CONF_PASSWORD: password,
                     CONF_PANEL_CODE: code,
                     CONF_DEVICE_SERIAL: device.serial_no,
@@ -737,7 +832,9 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                 if step == "reconfigure":
                     return self._reconfigure(entry, updates)
                 # Reauthentication alone never confirms an uncertain session.
-                return self.async_update_reload_and_abort(entry, data_updates=updates)
+                return self.async_update_reload_and_abort(
+                    entry, data_updates=updates, options=_listener_off(entry)
+                )
 
         return self.async_show_form(
             step_id=step, data_schema=probatio.Schema(fields), errors=errors
@@ -754,6 +851,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
     """Use HA's single reload path when options actually change."""
 
     _original_options: Mapping[str, Any] | None = None
+    _original_data: Mapping[str, Any] | None = None
     _displayed_labels: dict[int, str]
     _refreshed: tuple[DeviceConfigNames | None, _Targets] | None = None
 
@@ -789,13 +887,18 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         # write stale form defaults over a newer target or read-only decision.
         if user_input is None:
             self._original_options = entry.options
+            self._original_data = form_data(entry.data)
         elif self._original_options is not entry.options:
             return self.async_abort(reason="options_changed")
 
         if entry.data.get(CONF_MQTT) is True:
             if user_input is not None:
                 return self.async_create_entry(
-                    title="", data={CONF_SIM_SUFFIX: user_input[CONF_SIM_SUFFIX]}
+                    title="",
+                    data={
+                        **entry.options,
+                        CONF_SIM_SUFFIX: user_input[CONF_SIM_SUFFIX],
+                    },
                 )
             return self.async_show_form(
                 step_id="init_mqtt",
@@ -808,6 +911,8 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     }
                 ),
             )
+        if needs_https_restore(entry):
+            return self.async_abort(reason="mqtt_preview")
         return await self._async_https_options(user_input)
 
     async def _async_https_options(
@@ -836,6 +941,14 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         names = coordinator.names if coordinator else None
         # Retain refreshed choices for a confirmation, including during setup retry.
         device = coordinator.device if coordinator else None
+        can_listen = (
+            device is not None
+            and armme_mqtt_serial(device, alongside_https=True) is not None
+            and device.serial_no
+            == entry.unique_id
+            == entry.data.get(CONF_DEVICE_SERIAL)
+        )
+        listener = entry.options.get(CONF_MQTT_LISTENER, "off")
         if self._refreshed and self._refreshed[0] is names:
             updated = self._refreshed[1]
             limit = updated.limit
@@ -854,6 +967,11 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             choices = [o for o in choices if int(o["value"]) in accessible]
         errors = {}
         if user_input is not None:
+            mode = user_input.get(CONF_MQTT_LISTENER, "off")
+            if mode != "off" and (
+                not can_listen or form_data(entry.data) != self._original_data
+            ):
+                return self.async_abort(reason="options_changed")
             # Rediscovery can replace the coordinator without changing entry.options.
             # Compare only submitted choices, before applying the new panel limit.
             selected_ids = {int(n) for n in user_input.get(CONF_EXTRA_PARTITIONS, ())}
@@ -904,7 +1022,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     self.hass.config_entries.async_get_entry(entry.entry_id)
                     is not entry
                     or entry.options is not self._original_options
-                    or entry.data is not data
+                    or form_data(entry.data) != form_data(data)
                     or entry.state is not state
                     or (
                         coordinator is not None
@@ -954,10 +1072,22 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     coordinator.async_invalidate_metadata()
 
             if not errors:
+                options = _listener_off(entry)
+                if mode != "off":
+                    options[CONF_MQTT_LISTENER] = mode
+                    options[CONF_MQTT_LISTENER_TOPICS] = user_input.get(
+                        CONF_MQTT_LISTENER_TOPICS, []
+                    )
+                    options[CONF_MQTT_LISTENER_FILTER] = user_input.get(
+                        CONF_MQTT_LISTENER_FILTER, "exact"
+                    )
+                    options[CONF_MQTT_LISTENER_REQUEST_SETTINGS] = (
+                        user_input.get(CONF_MQTT_LISTENER_REQUEST_SETTINGS) is True
+                    )
                 return self.async_create_entry(
                     title="",
                     data={
-                        **entry.options,
+                        **options,
                         CONF_PARTITION: target,
                         CONF_UPDATE_INTERVAL: interval,
                         CONF_COM_INTERVAL: cache,
@@ -1020,6 +1150,51 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     )
                 )
             )
+        if can_listen or listener != "off":
+            fields[
+                probatio.Required(
+                    CONF_MQTT_LISTENER, default=listener if can_listen else "off"
+                )
+            ] = SelectSelector(
+                SelectSelectorConfig(
+                    options=["off", "communicator", "panel"] if can_listen else ["off"],
+                    mode=SelectSelectorMode.DROPDOWN,
+                    translation_key=CONF_MQTT_LISTENER,
+                )
+            )
+            if can_listen:
+                fields[
+                    probatio.Optional(
+                        CONF_MQTT_LISTENER_TOPICS,
+                        default=list(entry.options.get(CONF_MQTT_LISTENER_TOPICS, [])),
+                    )
+                ] = SelectSelector(
+                    SelectSelectorConfig(
+                        options=[name.lower() for name in DIAGNOSTIC_TOPICS],
+                        multiple=True,
+                        mode=SelectSelectorMode.DROPDOWN,
+                        translation_key=CONF_MQTT_REPORTS,
+                    )
+                )
+                fields[
+                    probatio.Required(
+                        CONF_MQTT_LISTENER_FILTER,
+                        default=entry.options.get(CONF_MQTT_LISTENER_FILTER, "exact"),
+                    )
+                ] = SelectSelector(
+                    SelectSelectorConfig(
+                        options=["exact", "single_level", "multi_level"],
+                        mode=SelectSelectorMode.DROPDOWN,
+                        translation_key=CONF_MQTT_LISTENER_FILTER,
+                    )
+                )
+                fields[
+                    probatio.Required(
+                        CONF_MQTT_LISTENER_REQUEST_SETTINGS,
+                        default=entry.options.get(CONF_MQTT_LISTENER_REQUEST_SETTINGS)
+                        is True,
+                    )
+                ] = bool
         # A validation retry presents a new set of labels to the user.
         self._displayed_labels = _labels(choices)
         return self.async_show_form(

@@ -8,7 +8,8 @@ bypass on FSK Electronics ArmME (MiFalcon) alarm panels. This unofficial
 integration connects to the ArmME cloud via
 [pyfskelec](https://github.com/RenierM26/pyfskelec). HTTPS supports polling
 and controls. Compatible devices can use [read-only ArmME MQTT](#armme-mqtt)
-instead. Neither mode requires a local broker.
+instead, or [MQTT events alongside HTTPS](#mqtt-events-alongside-https).
+Neither requires a local broker.
 
 [![Open FSK ArmME in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=RenierM26&repository=fsk_armme&category=integration)
 
@@ -72,9 +73,9 @@ Choose **one** installation method:
   directory into `config/custom_components/` and restart Home Assistant.
   Don't mix files from different versions.
 
-Home Assistant automatically installs
-[pyfskelec 0.3.11](https://pypi.org/project/pyfskelec/0.3.11/) for selective
-zone reads, panel status and a single live capability check per command.
+Home Assistant installs [pyfskelec 0.4.0](https://pypi.org/project/pyfskelec/0.4.0/)
+with the async and MQTT extras. If you're upgrading from the preview,
+keep your existing entry.
 
 **New installation?** Go to **Settings → Devices & services → Add integration**.
 Search for **FSK**, **ArmME** or **MiFalcon**. Choose **FSK ArmME (MiFalcon)**
@@ -96,16 +97,140 @@ Do not remove and re-add the panel. Under **Configure**, changing the selected
 partition changes which zones the existing zone entities and bypass switches
 refer to. Review any automations using them before changing partitions.
 
+## Account authentication
+
+After sign-in, the integration saves the HTTPS refresh token and its expiry
+(if supplied) with the credentials in that panel's Home Assistant config
+entry. It does not store the access token or the full server response.
+**Protect your Home Assistant configuration and backups as credentials.**
+No separate token file or manual migration is needed.
+
+On reload or restart, the integration tries the saved refresh token first.
+An older entry without a usable token signs in with its stored password.
+An expired or explicitly rejected refresh token allows one password login
+during setup. A temporary failure does not erase the token or trigger a
+password retry. The integration saves a replacement even when the following
+read fails or is cancelled. It never retries an alarm command.
+
+MQTT still needs the account email and password on each new connection.
+If the optional listener reports `broker_bad_credentials`, HTTPS can keep
+working. Use **Reconfigure** to update the password, then explicitly enable
+the listener again. A broker refusal never clears the HTTPS login.
+Loaded HTTPS entries include `https_auth` in **Download diagnostics**: the last
+grant type, expiry and last refresh times (Unix seconds, or null if unknown),
+and successful password and refresh counts on the current SDK client.
+No token values are included.
+
 ## ArmME MQTT
 
-When adding a device, the integration uses the transport advertised by ArmME.
-Only an enabled device explicitly marked `IsRest=false` with an unambiguous
-decimal communicator serial can use MQTT. Account discovery is still HTTPS.
-Existing HTTPS entries do not switch transport, and MQTT is not a fallback
-when polling or Wi-Fi fails. You do not need Home Assistant’s MQTT integration.
+As in the ArmME app's normal startup, the account's device list selects
+the transport for entities. Only an enabled device explicitly marked
+`IsRest=false` with an unambiguous decimal communicator serial can use
+MQTT instead of HTTPS. A numeric serial, failed poll or Wi-Fi change never
+switches the transport. Account discovery still uses HTTPS. You do not need
+Home Assistant’s MQTT integration. Both MQTT modes use the ArmME account
+login over certificate-verified secure WebSockets to ArmME's cloud broker.
 
-The client connects directly to ArmME’s cloud broker over authenticated,
-certificate-verified secure WebSockets, using the account login. Choose
+### MQTT events alongside HTTPS
+
+**Off by default.** For a loaded HTTPS panel, start listening for
+`fsk_armme_mqtt` in **Developer tools → Events**. Then open **Settings →
+Devices & services → FSK ArmME → Configure → MQTT event listener**:
+
+- **Communicator events** subscribes to Status and Info and requests
+  communicator information. No panel code is sent or Panel data decoded.
+- **Panel and communicator events** also opens a second session using the
+  saved panel code and requests partition status. Only after a panel reply
+  can it renew the session about every 170 seconds. An unanswered initial
+  PIN is never repeated. Choose this for alarm events.
+- Optionally select **Extra MQTT event reports** for the passive topics
+  [described below](#mqtt-event-reports). They do not start a listener by
+  themselves.
+- **MQTT subscription scope** defaults to **Exact topics**. To compare with
+  the app, choose **One level (+)** or **All levels (#)** under this
+  communicator only. The broker may refuse wildcards or deliver additional
+  messages, even Panel traffic in communicator mode. Unselected messages
+  are counted and discarded, not decoded. There is no automatic fallback.
+- **Request communicator settings at startup** is off by default. Turn it
+  on to send one read-only request after Info each time the listener starts.
+  This includes Settings reports even if not selected above. It does not
+  change settings, scan Wi-Fi or request alarm access.
+
+Choose **Off** and save to disconnect and forget all listener options.
+
+This adds **events only**. HTTPS remains responsible for every entity,
+firmware, poll and command. MQTT never creates duplicate entities, changes
+the alarm state, requests an HTTPS refresh or sends control commands.
+The listener requires `account_transport: https` (not `unknown`) and a
+unique numeric broker address. The account and access are checked before
+connecting and every two minutes. An HTTPS route does not guarantee the
+broker will deliver data. This is not phone push registration.
+
+**Which partitions send MQTT alarm events?** With automatic discovery off,
+only the primary partition and the additional partitions selected in
+**Configure** are monitored, and each must still be authorized. A bulk HTTPS
+poll can show other alarm entities without enabling MQTT alerts for them.
+For example, if partition 2 is primary and you also want alerts for partition
+1, select partition 1 under **Additional partitions to monitor**. With
+**Discover all assigned partitions** on, MQTT alarm events cover all assigned
+partitions.
+
+A change to the alarm flags of a monitored, authorized partition fires
+a separate `fsk_armme_mqtt` event. For example:
+
+```yaml
+event: alarm
+config_entry_id: example_entry
+partition: 2
+active: true
+causes: [panic]
+initial: false
+```
+
+Filter on `event: alarm` and `active: true` for alerts. `causes` lists the
+reported flags: `alarm`, `panic`, `silent`, `burglar`, `medical` or `other`.
+An alarm already active on the first observation has `initial: true`;
+use `initial: false` to ignore those. Only an observed clear sends
+`active: false` with an empty list. Duplicates, missing rows and disconnects
+are not clears. Unmapped MQTT zone data is not forwarded.
+
+The `subscribed` event means the broker accepted all selected topics and
+the initial requests were queued. It does not confirm panel access or
+delivery. **There is no first-event timeout after subscription.** The
+listener can stay quiet until something happens. Access checks still run
+every two minutes. Connection setup and panel renewals still have deadlines.
+Check `last_mqtt.live` in diagnostics to distinguish the following cases.
+Downloading diagnostics sends no requests.
+
+- `connack_accepted` confirms broker login; `suback_accepted` confirms the
+  subscription. A request marked `queued` has only been accepted locally.
+- A `panel_acknowledged` event means a valid positive connection report was
+  seen on the communicator's Panel topic. `panel_connection_report` changes
+  from `unconfirmed` to `positive`. Reports are shared: this does **not**
+  prove that this client's PIN was accepted. A refusal or closure is a
+  failure, not an acknowledgement. Communicator-only mode reports
+  `not_requested`; a panel request that was never queued shows `not_sent`.
+- `messages_received`, `messages_ignored` and `panel_acknowledgements`
+  keep counting after the first update. Retained, duplicate and unselected
+  data can increase the ignored count without firing an event. An
+  acknowledgement without new state counts in `messages_ack_only`, not
+  as ignored traffic or an alarm. `snapshot_count: 0` is normal while waiting.
+- A nonzero `partition_count` on an `update` is evidence of monitored
+  partition data. It may arrive without a connection report. Neither a
+  broker subscription nor a settings response establishes alarm delivery.
+
+A failed listener does not reload or disable HTTPS. After an unexpected
+panel session stop, a separate Repair prevents automatic PIN retries.
+This also applies if the listener stops before the first panel reply, even
+on an automatic reload after a rename. A broker subscription or communicator
+reading alone is not a panel reply.
+Set the listener to **Off**, save, confirm the previous session has ended,
+then opt in again. Saving replacement HTTPS credentials turns the listener
+off. Test event delivery on your hardware before relying on it.
+
+### MQTT as the primary transport
+
+For an account device explicitly routed to MQTT, choose
 one of these **read-only** modes on the MQTT setup screen:
 
 - **Leave the panel code blank** for communicator diagnostics. No panel
@@ -117,8 +242,12 @@ one of these **read-only** modes on the MQTT setup screen:
   with panel-wide access, not for restricted accounts. No arm, disarm,
   bypass or settings commands are sent.
 
-The first report must arrive before setup completes. The stream updates cellular
-carrier, network mode, raw signal (units unknown), modem and communicator
+The 15-second wait for usable state starts **after the transport connects**.
+It includes broker and subscription acknowledgements. Panel monitoring
+requires an authorized partition or zone within that window. Filtered
+rows neither restart the timer nor trigger `ready` or `update`.
+The stream updates cellular carrier, network mode, raw signal (units
+unknown), modem and communicator
 firmware, Wi-Fi router and server flags and the last reported link code. The
 raw code can be older than the carrier. **Active communication path** shows
 Wi-Fi only when the same radio message reports link 1 and both Wi-Fi flags
@@ -126,14 +255,22 @@ are true. Partial radio updates clear it. No fallback or active SIM is inferred.
 
 **Show the last four SIM card digits** is off by default. Enable at setup
 or under **Configure** to see a masked suffix if a valid ICCID is reported.
-This may be stored in Home Assistant history. The complete identifier is
-never published. A suffix is neither a unique identifier nor a slot number.
+An explicit null ICCID makes the sensor unavailable until a valid value
+arrives again. The masked suffix may be stored in Home Assistant history.
+The complete identifier is never published. A suffix is neither a unique
+identifier nor a slot number.
 
-A disconnect makes live readings unavailable. Local monitoring status and
+A disconnect makes live MQTT readings unavailable. Local monitoring status and
 the previous communicator change time remain visible. A connection lost after the
 first **communicator-only** reading can restart after 30 seconds with fresh
 discovery and an empty cache, even if the connection drops during setup.
-Broker failures before the first reading and refusals stop monitoring.
+If the broker explicitly reports **server unavailable** during setup,
+Home Assistant retries only communicator-only monitoring (no panel code).
+Other broker refusals stop that attempt. **Bad credentials** prompts for
+reauthentication on a native MQTT entry; **not authorized** means check
+broker permissions, not necessarily your password. A rejected client ID or
+unsupported protocol points to compatibility. No panel code is sent on
+a refused broker connection.
 Access is rechecked every two minutes. A failed check or a changed partition
 or role stops monitoring; a different order of the same assignments does not.
 If a panel code was used, automatic reconnect is blocked after an unexpected
@@ -141,6 +278,63 @@ stop, including a loss detected while the entry is reloading. Check that
 the session ended, then use
 **Reconfigure** to enter credentials again. Leaving the code blank switches
 to communicator-only monitoring. This is separate from HTTPS session recovery.
+
+### MQTT event reports
+
+For an MQTT device, open **Developer tools → Events** and listen to
+`fsk_armme_mqtt` before setup or **Reconfigure**. Select **MQTT event
+reports** on the credential form. Leave the panel code blank for
+communicator-only reporting. If you were monitoring partitions, leaving the
+code blank removes that monitoring. Leave all reports unselected to turn
+off events and use only the usual subscriptions.
+
+- Start with **Status and firmware changes**. This uses existing subscriptions.
+  `update` summarizes changes by field name, Wi-Fi flags and permitted
+  partition/zone counts, not the alarm states or individual sensor values.
+- Optionally select one or more app message types. A `diagnostic` event
+  identifies the message in `last_diagnostic.topic`. **Settings** reports
+  flags, raw timers/delays (units not assumed), serial format and, with
+  panel-wide access, row counts. **Wi-Fi** reports known section names
+  and the network count when present. **Request** reports receipt only,
+  not command success. **WTT** reports known section names only.
+- These passive topics share the same connection. They add no publications, Wi-Fi
+  scans, settings requests or extra panel sessions. A broker can be silent or
+  refuse a topic. Refusal of any subscription stops the whole attempt before
+  sending the Info request or panel code. Try fewer topics under **Reconfigure**.
+
+Any selection includes connection events. `discovering` and `connecting`
+indicate attempts, not success. The first usable reading produces an
+`update`, or a generic `ready` if updates are off or the reading contains
+only private data such as an opted-in SIM suffix. Later private-only changes
+do not produce events or advance the public count. The first state event
+and an initial timeout include `startup`: connection and subscription
+acceptance, whether the Info request was **queued**, and counts
+of received, retained, pre-request, decoded, diagnostic and ignored messages.
+These are startup counts, not lifetime totals. For native MQTT monitoring,
+`initial_timeout` means no usable state within 15 seconds of transport
+connection. For the additional HTTPS listener it applies only before
+subscription. Compare `messages_received` with
+`messages_diagnostic` and `messages_ignored` to distinguish silence from
+other traffic. Diagnostic messages never make the alarm available.
+
+Entry and device diagnostics include the latest attempt under `last_mqtt`,
+including per-topic counts when reports arrived. The snapshot count and last
+snapshot time keep updating even when status events are off. Downloads do
+not reconnect.
+The local event also includes Home Assistant's `config_entry_id`. Reports
+exclude broker paths, raw messages, credentials, serials, SIM digits, network
+names and addresses. Home Assistant may retain events in history.
+
+**Upgrading from a PR #21 preview:** Retired transport overrides and old
+report options never enable the listener. A current **MQTT event listener**
+selection is preserved. If a previous timeout blocked a PIN session, save
+**Off** first and verify session closure before opting in again.
+HTTPS polling and controls continue as configured. If you previously chose
+**MQTT only** for an HTTPS panel, the entry stays stopped. Confirm that the
+old session ended, then use **Reconfigure** with your password and panel
+code to resume HTTPS in **Monitor only** mode. Review permissions in
+**Configure** before enabling controls. Existing native MQTT entries do
+not need migration.
 
 ## Monitoring options
 
@@ -266,11 +460,19 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   the integration omits their values from diagnostic downloads. No mode
   opens extra sessions or runs Wi-Fi checks during commands or recovery.
 
-**Active communication path** shows **Wi-Fi** only when the panel confirms
-a server link over Wi-Fi. This does not prove other radios are idle. A router
-connection, SIM signal or enabled Sigfox setting alone does not identify the
-route. If the link cannot be confirmed, the sensor is unavailable rather than
-guessing which radio or SIM is in use.
+**Confirmed communication link** shows **Wi-Fi connected (active route
+unknown)** when HTTPS confirms both router and server connections. Wi-Fi
+can be connected while the communicator uses a different radio. HTTPS does
+not report which one is carrying traffic. If the server link is unconfirmed,
+the sensor is unavailable. Neither SIM signal nor Wi-Fi bars establish a
+route. The diagnostic download separates the two connection flags from
+`active_path`, which is `null` for HTTPS.
+
+**Upgrading:** This replaces the HTTPS label **Active communication path**.
+Existing entity IDs and the raw state `wifi` are unchanged. Use that state
+for connectivity only, not for detecting failover. Only [native MQTT](#armme-mqtt)
+can report an active path; the optional event listener does not supply
+HTTPS entity states.
 
 **Wi-Fi signal** shows the configured network's strength in bars (up to four),
 not a percentage or dBm. A signal reading lasts up to 15 minutes independently
@@ -367,6 +569,10 @@ sessions, scans or subscriptions.
   duration** if needed; they are disabled by default to limit recorder writes.
   Duration measures the complete poll in milliseconds, including waiting for
   other operations, additional partitions and Close. It is not a ping.
+- **Device info → Firmware** uses the communicator version from HTTPS
+  `ComStatus.VersionNumber` or MQTT `Info.FWV`, falling back to `VersionCom`
+  when live firmware is not yet available. The panel version (sometimes a
+  date) and cellular modem firmware are separate readings.
 - **Panel details:** When reported, see panel firmware, configuration version,
   serial protocol, serial readiness and the raw serial state code. The code
   is not a device serial number. Wireless peripherals are distinct from
@@ -387,9 +593,10 @@ sessions, scans or subscriptions.
   reset session safeguards or the scan limit.
 
 For support, use **Settings → Devices & services → FSK ArmME → ⋮ → Download
-diagnostics** on the entry. The integration's report includes software
-versions, setup state, transport and session safeguards, even when setup is
-blocked. Where available, it includes the setup failure category and remaining
+diagnostics** on the entry. Home Assistant may not offer downloads when
+setup fails; check the entry error or **Settings → System → Logs** instead.
+The report includes software versions, setup state, transport and session
+safeguards. Where available, it includes the setup failure category and remaining
 session wait. Loaded entries also report poll and cache health, Wi-Fi outcomes
 and remaining scan cooldown, or MQTT subscription mode and the last successful
 access check.
@@ -504,8 +711,9 @@ recovery steps below. The issue clears after a successful first refresh.
 
 **The internet connection dropped.** If the connection fails
 while renewing a token, checking command capabilities or connecting for
-Open, entities become unavailable. The next scheduled poll signs in again
-and checks the panel identity and partition access before reading status.
+Open, entities become unavailable. The next scheduled poll starts a fresh
+client using the saved refresh token when available. It rechecks panel identity
+and partition access before reading status and refreshes communicator data.
 During setup, Home Assistant schedules its own retry. Neither case creates
 a new Repair. Commands are never queued for later.
 

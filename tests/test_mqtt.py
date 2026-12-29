@@ -33,6 +33,7 @@ from homeassistant.helpers import (
     entity_registry as er,
     issue_registry as ir,
 )
+from homeassistant.helpers.translation import async_translate_state
 from homeassistant.loader import async_get_integration
 
 from .conftest import DEVICE, USER, Panel, require_state
@@ -843,3 +844,30 @@ async def test_mqtt_monitoring_scope(
     assert _PANEL["panel_code"] not in json.dumps(report)
     assert not panel.calls
     client.publish.assert_not_called()
+
+
+async def test_mqtt_path_requires_a_reported_route(
+    hass: HomeAssistant, broker: Broker
+) -> None:
+    """Keep the route label for native MQTT, never infer it from Wi-Fi alone."""
+    broker.messages.put(("Status", b'{"WIC":true,"WIS":true}'))
+    await enroll(hass)
+    assert reading(hass, "wifi_server", "binary_sensor") == "on"
+    assert reading(hass, "active_path") == "unavailable"
+
+    broker.messages.put(("Status", _STATUS))
+    await eventually(lambda: reading(hass, "active_path") == "wifi")
+    state = require_state(hass, entity(hass, "active_path"))
+    assert state.name.endswith("Active communication path")
+    item = er.async_get(hass).async_get(state.entity_id)
+    assert item is not None and item.translation_key == "active_path"
+    assert (
+        async_translate_state(
+            hass, state.state, "sensor", DOMAIN, item.translation_key, item.device_class
+        )
+        == "Wi-Fi"
+    )
+
+    broker.messages.put(("Status", b'{"ALI":2,"WIC":true,"WIS":true}'))
+    await eventually(lambda: reading(hass, "active_path") == "unavailable")
+    assert reading(hass, "wifi_server", "binary_sensor") == "on"

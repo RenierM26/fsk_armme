@@ -19,6 +19,7 @@ from homeassistant.loader import async_get_integration
 from .const import (
     CONF_EXTRA_PARTITIONS,
     CONF_MQTT_BLOCK,
+    CONF_MQTT_LISTENER,
     CONF_PANEL_CODE,
     CONF_SESSION_TIMEOUT,
     DOMAIN,
@@ -26,7 +27,8 @@ from .const import (
 )
 from .coordinator import ArmmeConfigEntry, ArmmeDataUpdateCoordinator
 from .health import setup_reason
-from .mqtt import MqttEntry, is_mqtt
+from .mqtt import MqttEntry, is_mqtt, listener_blocked
+from .mqtt_trace import last_attempt, mqtt_setup_reason
 from .session_recovery import blocked_reason, session_wait_seconds, timeout_seconds
 
 # Core can append Repairs to the file separately from the integration data.
@@ -87,6 +89,7 @@ def _mqtt_details(entry: MqttEntry) -> dict[str, Any]:
     }
     if entry.state is ConfigEntryState.LOADED:
         monitor = entry.runtime_data
+        details["panel_monitoring"] = monitor.panel_monitoring
         radio = monitor.data.communicator
         details.update(monitor.incident.attributes())
         details.update(
@@ -112,7 +115,10 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Report support and connectivity, never the raw entry or a panel snapshot."""
     integration = await async_get_integration(hass, DOMAIN)
-    packages = await hass.async_add_executor_job(_package_versions, is_mqtt(entry))
+    listening = entry.options.get(CONF_MQTT_LISTENER) in ("communicator", "panel")
+    packages = await hass.async_add_executor_job(
+        _package_versions, is_mqtt(entry) or listening
+    )
     common: dict[str, Any] = {
         "entry_state": entry.state.value,
         "versions": {
@@ -121,14 +127,23 @@ async def async_get_config_entry_diagnostics(
             **packages,
         },
     }
+    if attempt := last_attempt(hass, entry.entry_id):
+        common["last_mqtt"] = attempt
     if entry.state in (ConfigEntryState.SETUP_ERROR, ConfigEntryState.SETUP_RETRY):
         reason = setup_reason(
             entry.error_reason_translation_domain, entry.error_reason_translation_key
         )
         if reason is not None:
             common["setup_failure_reason"] = reason.value
+        elif mqtt_reason := mqtt_setup_reason(
+            entry.error_reason_translation_domain, entry.error_reason_translation_key
+        ):
+            common["setup_failure_reason"] = mqtt_reason
     if is_mqtt(entry):
         return {**common, "transport": "mqtt", **_mqtt_details(entry)}
+    if listening:
+        common["mqtt_listener"] = entry.options[CONF_MQTT_LISTENER]
+        common["mqtt_listener_blocked"] = listener_blocked(hass, entry.entry_id)
     common.update(
         transport="https",
         session_guard=blocked_reason(entry),
@@ -140,10 +155,23 @@ async def async_get_config_entry_diagnostics(
     if entry.state is not ConfigEntryState.LOADED:
         return common
     coordinator = entry.runtime_data
+    auth = coordinator.client.auth_diagnostics
+    common["https_auth"] = {
+        "last_grant_type": auth.last_grant_type,
+        "access_expires_at": auth.access_expires_at,
+        "refresh_expires_at": auth.refresh_expires_at,
+        "last_refresh_at": auth.last_refresh_at,
+        "password_logins": auth.password_logins,
+        "refreshes": auth.refreshes,
+    }
     capability = coordinator.capability
+    common["account_transport"] = (
+        "https" if coordinator.device.is_rest is True else "unknown"
+    )
     health = coordinator.poll_health
     wifi = coordinator.wifi
     snapshot = coordinator.data
+    link = snapshot.wifi if coordinator.last_update_success else None
     return {
         **common,
         "last_update_success": coordinator.last_update_success,
@@ -187,6 +215,10 @@ async def async_get_config_entry_diagnostics(
             "mode": wifi.mode if wifi.enabled else "off",
             "last_check": _time(wifi.checked_at),
             "status": wifi.report.status.value,
+            "router_connected": link.router_connected if link else None,
+            "server_connected": link.server_connected if link else None,
+            # HTTPS has no active-link indicator. Never infer one from LinkStatus.
+            "active_path": None,
             "network": wifi.report.network.value,
             "signal": wifi.signal_result,
             "scan_throttle_remaining_seconds": wifi.scan_wait_seconds,

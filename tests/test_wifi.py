@@ -11,6 +11,7 @@ from custom_components.fsk_armme.diagnostics import async_get_config_entry_diagn
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.translation import async_translate_state
 
 from .conftest import Panel, assert_entry_state, require_state
 from .test_automatic_recovery import GARAGE, RecoveryClock
@@ -614,3 +615,55 @@ async def test_failed_close_withholds_diagnostic_results(
     assert not details["wifi"]["signal_available"]
     assert details["wifi"]["scan_throttle_remaining_seconds"] == 900
     assert not details["last_update_success"]
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+async def test_https_link_is_not_an_active_route(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    radio: RecoveryClock,
+    upgrade: bool,
+) -> None:
+    """A working router and server link do not prove Wi-Fi carries traffic."""
+    registry = er.async_get(hass)
+    uid = "TEST-42-active_path"
+    if upgrade:
+        registry.async_get_or_create(
+            "sensor",
+            DOMAIN,
+            uid,
+            suggested_object_id="test_panel_active_communication_path",
+            config_entry=entry,
+            translation_key="active_path",
+        )
+    panel.calls.clear()
+    await configure(hass, entry, wifi_diagnostics="status")
+    state = require_state(hass, registry.async_get_entity_id("sensor", DOMAIN, uid))
+    if upgrade:
+        assert state.entity_id == "sensor.test_panel_active_communication_path"
+    item = registry.async_get(state.entity_id)
+    assert item is not None and item.translation_key == "confirmed_link"
+    assert state.name.endswith("Confirmed communication link")
+    assert state.state == "wifi"  # Existing templates still see the confirmed link.
+    assert (
+        async_translate_state(
+            hass, state.state, "sensor", DOMAIN, item.translation_key, item.device_class
+        )
+        == "Wi-Fi connected (active route unknown)"
+    )
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    assert report["wifi"]["router_connected"] is True
+    assert report["wifi"]["server_connected"] is True
+    assert report["wifi"]["active_path"] is None
+    assert panel.calls["Open"] == panel.calls["Close"] == 1
+    assert not panel.calls["Scan"] and not panel.calls["GetConnectionInfo"]
+
+    panel.fail["LinkStatus"] = (200, {"Succeeded": False})
+    radio.now += 300
+    await entry.runtime_data.async_refresh()
+    assert reading(hass, "active_path") == "unavailable"
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    assert report["wifi"]["router_connected"] is True
+    assert report["wifi"]["server_connected"] is None
+    assert report["wifi"]["active_path"] is None

@@ -2,6 +2,61 @@
 
 ## Unreleased
 
+- Rename the HTTPS **Active communication path** sensor to **Confirmed
+  communication link**. A connected Wi-Fi server link does not establish the
+  active route. Existing entity IDs and the raw `wifi` state are unchanged;
+  review automations that used this as a failover signal. Native MQTT still
+  requires an explicit active-link report.
+- Clear the masked SIM sensor when the communicator explicitly clears its
+  only reading, without publishing a new MQTT event.
+- Use the SDK's single 15-second post-connect deadline for native MQTT
+  startup, including when the first rows are outside the account's access.
+
+- Report a single generic `ready` when only a private reading starts native
+  monitoring. Keep private values and field names out of MQTT reports.
+- Block automatic replays of an unanswered MQTT listener PIN, including on
+  HTTPS label reloads. To retry, turn the listener off, save, confirm the
+  previous session ended, then opt in again.
+- Wait for authorized data before reporting MQTT readiness without extending
+  native startup. Keep snapshot counts and timestamps current even with
+  status events disabled. Explain which partitions can send alarm events in
+  Configure and the [listener guide](README.md#mqtt-events-alongside-https).
+- Keep open Configure and MQTT Reconfigure forms valid across routine HTTPS
+  token rotation. Credential, identity and permission changes still invalidate
+  stale selections.
+- Use [pyfskelec 0.4.0](https://pypi.org/project/pyfskelec/0.4.0/)
+  for async and MQTT monitoring. The SDK no longer infers an active route
+  from an HTTPS Wi-Fi connection. No configuration changes are required.
+- [Resume HTTPS sign-in](README.md#account-authentication) from a refresh
+  token stored with the entry credentials. Save rotations even after a
+  failed read or cancellation, drain in-flight account checks on unload,
+  and report grant timing and counts without secrets. Existing entries
+  acquire a token on sign-in; no entity migration is required.
+- Distinguish MQTT broker credentials, permissions, temporary outages,
+  client ID and protocol refusals. Only a native MQTT credential rejection
+  prompts for reauthentication. Broker refusals never reset HTTPS. Core
+  can retry a broker-unavailable refusal for PIN-free native monitoring.
+
+- Fix Device info to show the communicator firmware instead of a panel
+  version or date. Refresh it from existing HTTPS or MQTT readings.
+- Follow the app's account transport selection. On MQTT devices, opt in
+  to [event reports](README.md#mqtt-event-reports) and startup counters in
+  `fsk_armme_mqtt` and `last_mqtt` diagnostics. Listen passively for Settings,
+  Wifi, Request and WTT. Explain known setup failures in Home Assistant.
+- Add an opt-in [MQTT event listener](README.md#mqtt-events-alongside-https)
+  under Configure for compatible HTTPS panels. Choose communicator events
+  without a panel code, or include panel alarm events using the saved code.
+  The second connection never supplies entities or controls. After the
+  broker accepts the subscription it waits for late events without a
+  first-state timeout. Access checks continue even during silence.
+- Report observed panel connections as `panel_acknowledged` separately from
+  subscriptions and state. See `last_mqtt.live` for ongoing counts, including
+  ignored messages. The HTTPS listener can optionally use a wildcard for this
+  communicator or request settings once at startup. Both are off by default.
+- **PR #21 previews only:** old options do not enable the new listener.
+  To restore an MQTT-only override, verify the old session ended and use
+  Reconfigure. HTTPS resumes in Monitor only.
+
 - **Breaking change for existing manual entries upgrading from 0.4.0:**
   Explicit partition exclusions apply even with automatic discovery off.
   Previously available zone sensors and primary bypass switches can become

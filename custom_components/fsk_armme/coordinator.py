@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import logging
 import math
 from time import monotonic, perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pyfskelec import (
     ArmMEAuthError,
@@ -38,7 +38,6 @@ from pyfskelec.models import DeviceConfigNames
 from pyfskelec.panel import PartitionView
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
@@ -62,6 +61,7 @@ from .api import (
     create_client,
     matches_entry,
 )
+from .auth import EntryAuth
 from .const import (
     COMMUNICATOR_INTERVAL,
     CONF_AUTOMATIC,
@@ -85,6 +85,9 @@ from .session_recovery import async_retry_after, blocked_reason, defer_session
 from .transport import PanelTransport
 from .wifi import WifiPolling
 
+if TYPE_CHECKING:
+    from .mqtt import MqttCoordinator
+
 _LOGGER = logging.getLogger(__name__)
 _ACCESS_RECHECK_INTERVAL = timedelta(minutes=5).total_seconds()
 _MONITORING_ACCESS_INTERVAL = timedelta(minutes=15).total_seconds()
@@ -106,10 +109,10 @@ class PollHealth:
 class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     """Share immutable snapshots; never retain a panel session ID."""
 
-    _entry_data: Mapping[str, Any]
     _entry_options: Mapping[str, Any]
-    client: AsyncArmMEClient
     device: DeviceSummary
+    firmware_version: str | None = None
+    mqtt_listener: MqttCoordinator | None = None
     names: DeviceConfigNames
     capability: DeviceCapability
 
@@ -131,6 +134,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             always_update=True,
         )
         self.entry = entry
+        self.auth = EntryAuth(hass, entry)
         self.poll_health = PollHealth()
         self.incident = MonitoringIncident()
         self.poll_signal = f"{DOMAIN}_poll_{entry.entry_id}"
@@ -187,6 +191,11 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         ) = None
 
     @property
+    def client(self) -> AsyncArmMEClient:
+        """Return the same account client used for discovery and panel requests."""
+        return self.auth.client
+
+    @property
     def connection_status(self) -> str:
         """Report persisted safeguards separately from transient poll failures."""
         return blocked_reason(self.entry) or (
@@ -236,7 +245,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         state = self.entry.state
         data = self.entry.data
         options = self.entry.options
-        if not valid_panel_code(data[CONF_PANEL_CODE]):
+        if not valid_panel_code(data.get(CONF_PANEL_CODE)):
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="invalid_code"
             )
@@ -246,41 +255,43 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             if (
                 self._closing
                 or self.entry.state is not state
-                or self.entry.data is not data
+                or self.entry.data is not auth.data
                 or self.entry.options is not options
             ):
                 raise UpdateFailed("Entry changing")
 
         try:
-            if recheck_access:
-                # Checking assignments is not a reconnect. Keep the current
-                # login and communicator cache, never mix in replacement data.
-                if data is not self._entry_data or options is not self._entry_options:
-                    raise UpdateFailed("Entry changing")
-                client = self.client
-            else:
-                client = create_client(
-                    self.hass,
-                    communicator_seconds=self.communicator_seconds,
-                    session=self._transport.session,
+            if recheck_access and (
+                data is not self.auth.data or options is not self._entry_options
+            ):
+                raise UpdateFailed("Entry changing")
+            auth = self.auth
+            if not recheck_access:
+                # Drop cached communicator data on reconnect. A scheduled
+                # permissions check, in contrast, keeps the client and login.
+                if data is not auth.data:
+                    auth = EntryAuth(self.hass, self.entry)
+                await auth.async_login(
+                    create_client(
+                        self.hass,
+                        communicator_seconds=self.communicator_seconds,
+                        session=self._transport.session,
+                    )
                 )
-                await client.login_password(data[CONF_USERNAME], data[CONF_PASSWORD])
-            device, names = await async_get_bound_panel(
-                client, self.entry, verify_id=self._recovering
-            )
-            # The identity is verified even if capability or access checks fail.
-            check_entry()
-            async_bind_serial(self.hass, self.entry, device)
-            data = self.entry.data
-            if self._recovering and names.invalid_fields:
-                # A malformed optional name cannot undo the verified identity.
-                raise ConfigEntryError(
-                    translation_domain=DOMAIN, translation_key="invalid_labels"
+                check_entry()
+            with auth.track():
+                device, names = await async_get_bound_panel(
+                    auth.client, self.entry, verify_id=self._recovering
                 )
-            if recheck_access:
-                # A later poll can retry with this login after a capability outage.
-                self._entry_data = data
-            capability = await client.get_device_capability(device.device_id)
+                # Bind a verified identity even when later capability checks fail.
+                check_entry()
+                async_bind_serial(self.hass, self.entry, device)
+                auth.data = self.entry.data
+                if self._recovering and names.invalid_fields:
+                    raise ConfigEntryError(
+                        translation_domain=DOMAIN, translation_key="invalid_labels"
+                    )
+                capability = await auth.client.get_device_capability(device.device_id)
         except PanelIdentityError:
             raise ConfigEntryError(
                 translation_domain=DOMAIN, translation_key="device_missing"
@@ -310,9 +321,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             )
 
         check_entry()
-        self._entry_data = data
+        self.auth = auth
         self._entry_options = options
-        self.client = client
         self.names = names
         self._needs_rediscovery = False
         self._refresh_access_at = None
@@ -513,14 +523,15 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             and number not in links
             and control_blocked_reason(self.device, self.capability, number) is None
         )
-        snapshot = await self.client.read_snapshot(
-            self.device,
-            pin,
-            partition=number,
-            capability=self.capability,
-            wifi=wifi,
-            include_zone_assignments=due and not self._recovering,
-        )
+        with self.auth.track():
+            snapshot = await self.client.read_snapshot(
+                self.device,
+                pin,
+                partition=number,
+                capability=self.capability,
+                wifi=wifi,
+                include_zone_assignments=due and not self._recovering,
+            )
         if due and self._recovering:
             # The probe confirms the primary only. Do not register all panel
             # zones before the first normal poll can check their assignments.
@@ -537,7 +548,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         """Publish Wi-Fi readings only after a normal poll has confirmed Close."""
         if (
             self._recovering
-            or self._entry_data.get(CONF_PENDING_ASSIGNMENT)
+            or self.auth.data.get(CONF_PENDING_ASSIGNMENT)
             or self.entry.options is not self._entry_options
             or self.wifi.mode == "off"
         ):
@@ -553,13 +564,13 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 translation_domain=DOMAIN,
                 translation_key="unavailable",
             )
-        if self._recovering or self._entry_data.get(CONF_PENDING_ASSIGNMENT):
+        if self._recovering or self.auth.data.get(CONF_PENDING_ASSIGNMENT):
             self._confirm_setup()
         return primary
 
     async def _read_automatic(self, pin: str) -> MonitoringSnapshot:
         """Commit one scoped batch only after confirmed Close and an entry check."""
-        pending = self._entry_data.get(CONF_PENDING_ASSIGNMENT)
+        pending = self.auth.data.get(CONF_PENDING_ASSIGNMENT)
         recovering = self._recovering
         device = self.device
         if recovering:
@@ -571,19 +582,22 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             )
         poll_wifi = self.wifi.enabled and not pending and not recovering
         requested: WifiMode = self.wifi.due() if poll_wifi else "off"
-        batch = await self.client.read_panel(
-            device,
-            pin,
-            partition=self.partition,
-            capability=self.capability,
-            names=self.names,
-            include_zone_assignments=self._refresh_links and not recovering,
-            zone_partitions=(self.partition,) if recovering else self._zone_partitions,
-            wifi=requested,
-        )
+        with self.auth.track():
+            batch = await self.client.read_panel(
+                device,
+                pin,
+                partition=self.partition,
+                capability=self.capability,
+                names=self.names,
+                include_zone_assignments=self._refresh_links and not recovering,
+                zone_partitions=(self.partition,)
+                if recovering
+                else self._zone_partitions,
+                wifi=requested,
+            )
         if (
             self._closing
-            or self.entry.data is not self._entry_data
+            or self.entry.data is not self.auth.data
             or self.entry.options is not self._entry_options
         ):
             raise UpdateFailed("Entry changing")
@@ -653,7 +667,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 # discovery, which can yield to a credential or options change.
                 if (
                     self.entry.state is not ConfigEntryState.SETUP_IN_PROGRESS
-                    or self.entry.data is not self._entry_data
+                    or self.entry.data is not self.auth.data
                     or self.entry.options is not self._entry_options
                     or async_retry_after(self.hass, self.entry) != 0
                 ):
@@ -804,17 +818,17 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     def _confirm_setup(self) -> None:
         """Finish enrollment or recovery only after the SDK confirmed Close."""
         if (
-            self.entry.data is not self._entry_data
+            self.entry.data is not self.auth.data
             or self.entry.options is not self._entry_options
         ):
             raise UpdateFailed("Entry changing")
-        data = dict(self._entry_data)
+        data = dict(self.auth.data)
         data.pop(CONF_PENDING_ASSIGNMENT, None)
         if self._recovering:
             del data[CONF_SESSION_UNCONFIRMED]
             self._recovering = False
         self.hass.config_entries.async_update_entry(self.entry, data=data)
-        self._entry_data = self.entry.data
+        self.auth.data = self.entry.data
 
     @callback
     def _check_entity_labels(self) -> None:
@@ -822,7 +836,6 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         labels = (
             self.device.name,
             self.device.device_type_name,
-            self.device.version_panel or self.device.version_com,
             self.names.partition_names,
             self.names.zone_names,
             self.names.input_names,
@@ -1013,7 +1026,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             or not self.last_update_success
             or self.entry.state is not ConfigEntryState.LOADED
             or self.entry.runtime_data is not self
-            or self.entry.data is not self._entry_data
+            or self.entry.data is not self.auth.data
             or self.entry.options is not self._entry_options
             or blocked_reason(self.entry)
         ):
@@ -1123,7 +1136,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 return True
 
             try:
-                yield approve
+                with self.auth.track():
+                    yield approve
             except asyncio.CancelledError as err:
                 # A cancelled write may still have reached the panel.
                 self._record_cancellation(pin, err)
@@ -1246,5 +1260,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     async def async_drain(self) -> None:
         """Stop accepting work and wait for the current transaction to settle."""
         self._closing = True
+        if self.mqtt_listener is not None:
+            await self.mqtt_listener.async_drain()
         async with self._transaction:
             pass
