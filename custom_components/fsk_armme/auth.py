@@ -25,6 +25,13 @@ def refresh_data(client: AsyncArmMEClient) -> dict[str, str | float | None]:
     }
 
 
+def form_data(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Compare form inputs without the two fields changed by grant rotation."""
+    return {
+        key: value for key, value in data.items() if key not in (_REFRESH, _DEADLINE)
+    }
+
+
 def _saved(data: Mapping[str, Any]) -> RefreshCredential | None:
     """Never submit a partial record or turn a damaged deadline into no expiry."""
     try:

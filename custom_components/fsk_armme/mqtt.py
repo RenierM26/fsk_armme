@@ -83,6 +83,7 @@ from .session_recovery import async_clear_block, async_report_block
 _LOGGER = logging.getLogger(__name__)
 _ACCESS_INTERVAL = timedelta(seconds=120)
 _RECONNECT_DELAY = 30
+_INITIAL_TIMEOUT = 15.0
 type MqttEntry = ConfigEntry[MqttCoordinator]
 type _Exit = Literal["stopped", "lost", "failed"]
 
@@ -161,6 +162,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
     """One worker and one state cache per connection. HA state stays on the loop."""
 
     device: DeviceSummary
+    _startup_deadline: float
     firmware_version: str | None = None
 
     def __init__(
@@ -184,6 +186,8 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         self._retry_setup = False
         self._startup_failure: str | None = None
         self._received = False
+        self._pin_pending = False
+        self._filtered_timer: asyncio.TimerHandle | None = None
         self.reconnecting = False
         self.incident = MonitoringIncident()
         self.last_access_check: datetime | None = None
@@ -373,6 +377,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                     self.hass, SIGNAL_CONFIG_ENTRY_CHANGED, self._check_consent
                 )
             )
+        self._startup_deadline = self.hass.loop.time() + _INITIAL_TIMEOUT
         self._worker.start()
         self.entry.async_on_unload(self.async_drain)
         try:
@@ -391,6 +396,9 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         except BaseException:
             await self.async_drain()
             raise
+        finally:
+            if self._filtered_timer is not None:
+                self._filtered_timer.cancel()
         if self._https is None:
             async_clear_block(self.hass, self.entry)
 
@@ -513,6 +521,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                 password=self._bound[CONF_PASSWORD],
                 panel_code=self._code,
                 include_sim_suffix=self.include_suffix,
+                timeout=_INITIAL_TIMEOUT,
                 stop_event=self._stop,
                 on_diagnostic=self._observe if self._topics else None,
                 diagnostic_topics=self._topics or None,
@@ -536,6 +545,8 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
 
     @callback
     def _receive_progress(self, report: ArmMEMqttStartup) -> None:
+        if report.panel_acknowledgements:
+            self._pin_pending = False
         if self._trace is not None and self._accepting():
             self._trace.progress(report)
 
@@ -546,6 +557,11 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
     @callback
     def _receive_subscribed(self, startup: ArmMEMqttStartup) -> None:
         """Begin permission checks even if the first real event is hours away."""
+        # A reload can request shutdown before this queued callback runs.
+        # Remember the PIN even when we can no longer accept events.
+        self._pin_pending = (
+            startup.panel_request_queued and not startup.panel_acknowledgements
+        )
         if not self._accepting():
             return
         if self._trace:
@@ -601,9 +617,46 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
             if outcome != "stopped":
                 self._ended(outcome == "lost", detail=detail)
             elif self._trace:
+                # A clean worker exit is not a panel reply. In particular,
+                # HTTPS can reload us automatically after a label change.
+                if (
+                    self._pin_pending
+                    and self.entry.options.get(CONF_MQTT_LISTENER) == "panel"
+                    and all(
+                        self.entry.data.get(key) == self._bound.get(key)
+                        for key in (CONF_USERNAME, CONF_PASSWORD, CONF_PANEL_CODE)
+                    )
+                ):
+                    self._block_listener()
                 self._trace.record("stopped")
         finally:
             self._finished.set()
+
+    @callback
+    def _block_listener(self) -> None:
+        """Persist an independent guard until the user opts out of panel events."""
+        if (
+            self.panel_monitoring
+            and self.hass.config_entries.async_get_entry(self.entry.entry_id)
+            is self.entry
+        ):
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                f"mqtt_listener_{self.entry.entry_id}",
+                config_entry_id=self.entry.entry_id,
+                is_fixable=False,
+                is_persistent=True,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="mqtt_listener_stopped",
+                translation_placeholders={"entry": self.entry.title},
+            )
+
+    @callback
+    def _filtered_timeout(self) -> None:
+        """Fail closed if the SDK saw state but none was authorized for this entry."""
+        if not self._received and not self._stop.is_set():
+            self._ended(False, detail="initial_timeout")
 
     @callback
     def _receive(
@@ -617,6 +670,10 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         if self._code is None:
             snapshot = replace(snapshot, partitions={}, zones={})
         elif self._https:
+            # As in the SDK, a valid Panel state reply need not include CON.
+            # Status, Info and passive diagnostics do not answer a PIN.
+            if snapshot.partitions or snapshot.zones:
+                self._pin_pending = False
             poller = self._https
             # MQTT zones carry no verified mapping to HTTPS assignments.
             snapshot = replace(
@@ -640,6 +697,33 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
                 },
                 zones={},
             )
+        # The event loop may process a queued state before a timer that
+        # fell due during the same turn. A late row cannot revive startup.
+        if (
+            not self._received
+            and self._filtered_timer is not None
+            and self.hass.loop.time() >= self._startup_deadline
+        ):
+            self._filtered_timeout()
+            return
+        if self._trace and not self._received and startup is not None:
+            self._trace.startup = startup_details(startup)
+        if not (snapshot.partitions or snapshot.zones) and (
+            (self._https is None and self.panel_monitoring)
+            or snapshot.communicator == MqttCommunicatorStatus()
+        ):
+            # The SDK drops its initial deadline at the first raw snapshot.
+            # Keep the original deadline (never reset it on more denied rows).
+            # An optional listener may instead wait indefinitely after SUBACK.
+            if (
+                self._https is None
+                and not self._received
+                and self._filtered_timer is None
+            ):
+                self._filtered_timer = self.hass.loop.call_at(
+                    self._startup_deadline, self._filtered_timeout
+                )
+            return
         # The SDK yields changes, not heartbeats. Do not timestamp changes
         # to partitions or zones as communicator activity.
         if snapshot.communicator != (
@@ -647,8 +731,6 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         ):
             self.last_communicator_change = dt_util.utcnow()
         if self._trace:
-            if not self._received and startup is not None:
-                self._trace.startup = startup_details(startup)
             self._trace.update(snapshot, self.data if self._received else None)
         self._received = True
         if self._https:
@@ -691,22 +773,7 @@ class MqttCoordinator(DataUpdateCoordinator[ArmMEMqttSnapshot]):
         if self._https:
             # Do not mutate the entry, reload HTTPS or retry an uncertain PIN.
             # This independent guard survives restarts until the user opts out.
-            if (
-                self.panel_monitoring
-                and self.hass.config_entries.async_get_entry(self.entry.entry_id)
-                is self.entry
-            ):
-                ir.async_create_issue(
-                    self.hass,
-                    DOMAIN,
-                    f"mqtt_listener_{self.entry.entry_id}",
-                    config_entry_id=self.entry.entry_id,
-                    is_fixable=False,
-                    is_persistent=True,
-                    severity=ir.IssueSeverity.WARNING,
-                    translation_key="mqtt_listener_stopped",
-                    translation_placeholders={"entry": self.entry.title},
-                )
+            self._block_listener()
             return
         if self._received and not stopping:
             self.incident.fail(FailureReason.MQTT_DISCONNECTED if lost else reason)

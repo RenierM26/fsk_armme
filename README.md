@@ -166,6 +166,15 @@ unique numeric broker address. The account and access are checked before
 connecting and every two minutes. An HTTPS route does not guarantee the
 broker will deliver data. This is not phone push registration.
 
+**Which partitions send MQTT alarm events?** With automatic discovery off,
+only the primary partition and the additional partitions selected in
+**Configure** are monitored, and each must still be authorized. A bulk HTTPS
+poll can show other alarm entities without enabling MQTT alerts for them.
+For example, if partition 2 is primary and you also want alerts for partition
+1, select partition 1 under **Additional partitions to monitor**. With
+**Discover all assigned partitions** on, MQTT alarm events cover all assigned
+partitions.
+
 A change to the alarm flags of a monitored, authorized partition fires
 a separate `fsk_armme_mqtt` event. For example:
 
@@ -212,6 +221,9 @@ Downloading diagnostics sends no requests.
 
 A failed listener does not reload or disable HTTPS. After an unexpected
 panel session stop, a separate Repair prevents automatic PIN retries.
+This also applies if the listener stops before the first panel reply, even
+on an automatic reload after a rename. A broker subscription or communicator
+reading alone is not a panel reply.
 Set the listener to **Off**, save, confirm the previous session has ended,
 then opt in again. Saving replacement HTTPS credentials turns the listener
 off. Test event delivery on your hardware before relying on it.
@@ -230,8 +242,11 @@ one of these **read-only** modes on the MQTT setup screen:
   with panel-wide access, not for restricted accounts. No arm, disarm,
   bypass or settings commands are sent.
 
-A usable state must arrive before MQTT setup completes. The stream updates cellular
-carrier, network mode, raw signal (units unknown), modem and communicator
+A usable state must arrive before MQTT setup completes. Panel monitoring
+requires an authorized partition or zone within the original 15 seconds.
+Filtered rows do not extend the deadline or trigger `ready` or `update`.
+The stream updates cellular carrier, network mode, raw signal (units
+unknown), modem and communicator
 firmware, Wi-Fi router and server flags and the last reported link code. The
 raw code can be older than the carrier. **Active communication path** shows
 Wi-Fi only when the same radio message reports link 1 and both Wi-Fi flags
@@ -296,7 +311,9 @@ HTTPS listener it applies only before subscription. Compare `messages_received` 
 other traffic. Diagnostic messages never make the alarm available.
 
 Entry and device diagnostics include the latest attempt under `last_mqtt`,
-including per-topic counts when reports arrived. Downloads do not reconnect.
+including per-topic counts when reports arrived. The snapshot count and last
+snapshot time keep updating even when status events are off. Downloads do
+not reconnect.
 The local event also includes Home Assistant's `config_entry_id`. Reports
 exclude broker paths, raw messages, credentials, serials, SIM digits, network
 names and addresses. Home Assistant may retain events in history.

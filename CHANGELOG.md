@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Block automatic replays of an unanswered MQTT listener PIN, including on
+  HTTPS label reloads. To retry, turn the listener off, save, confirm the
+  previous session ended, then opt in again.
+- Wait for authorized data before reporting MQTT readiness without extending
+  native startup. Keep snapshot counts and timestamps current even with
+  status events disabled. Explain which partitions can send alarm events in
+  Configure and the [listener guide](README.md#mqtt-events-alongside-https).
+- Keep open Configure and MQTT Reconfigure forms valid across routine HTTPS
+  token rotation. Credential, identity and permission changes still invalidate
+  stale selections.
 - Use [pyfskelec 0.3.12](https://pypi.org/project/pyfskelec/0.3.12/).
   [Resume HTTPS sign-in](README.md#account-authentication) from a refresh
   token stored with the entry credentials. Save rotations even after a

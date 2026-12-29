@@ -306,13 +306,20 @@ class MqttTrace:
             changed.append("partitions")
         if current.zones != (previous.zones if previous else {}):
             changed.append("zones")
-        if not changed and previous is not None:
+        if self.finished or not changed:
             return
         self.snapshot_count += 1
         self.last_snapshot_at = _now()
         if not self.emit_updates:
-            if previous is None:
+            if self.snapshot_count == 1:
                 self.record("ready")
+            elif summary := self.hass.data.get(_ATTEMPTS, {}).get(self.entry_id):
+                # Refresh the download, not the last event on the bus.
+                summary.update(
+                    snapshot_count=self.snapshot_count,
+                    last_snapshot_at=self.last_snapshot_at,
+                    updated_at=self.last_snapshot_at,
+                )
             return
         self.last_report = {
             "changed_fields": changed,

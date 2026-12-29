@@ -121,9 +121,9 @@
           "session_timeout": "Choose 30 seconds only if that expiry is confirmed for your panel. Custom numbers are whole minutes (5–1440). After the wait, Home Assistant uses the saved code to check status, never to repeat a command. If unsure, keep manual recovery.",
           "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
           "wifi_diagnostics": "Check the router and server link every five minutes. Signal bars require a scan every fifteen minutes. Address modes can store the local IP address, gateway and subnet mask in Home Assistant history.",
-          "extra_partitions": "Adds read-only zone sensors. Selecting the primary partition here has no effect.",
+          "extra_partitions": "Adds read-only zone sensors. In manual mode, include a partition here to receive its MQTT alarm events. The primary partition is already included.",
           "control_policy": "Monitor only blocks commands. Arm only blocks disarm and bypass. Full enables verified controls, but individual-status panels only support arming. Keep existing limits preserves earlier restrictions.",
-          "mqtt_listener": "Optional second connection to ArmME’s cloud broker using your account credentials. Panel events also send your saved panel code at startup and renew about every 170 seconds after a panel reply. Listen for fsk_armme_mqtt in Developer tools → Events. After subscribed, the listener waits without a first-event timeout. HTTPS still handles all entities and controls.",
+          "mqtt_listener": "Optional second connection to ArmME’s cloud broker using your account credentials. Panel events send your saved panel code and renew about every 170 seconds after a panel reply. In manual mode, MQTT alarms cover only the primary and selected additional partitions, even if HTTPS shows more. Automatic discovery covers all assigned partitions. Listen for fsk_armme_mqtt in Developer tools → Events. After subscribed, the listener waits without a first-event timeout. HTTPS still handles all entities and controls.",
           "mqtt_listener_topics": "Only while the listener is enabled. These passive subscriptions may be silent or refused. A refusal stops the listener, not HTTPS.",
           "mqtt_listener_filter": "Exact topics are recommended. A wildcard may receive extra traffic for this communicator, including panel messages even without a panel code. Unselected messages are counted and discarded. There is no fallback after a refusal.",
           "mqtt_listener_request_settings": "Send one read-only request each time the listener starts. This includes Settings reports even if not selected above. It does not change settings or scan Wi-Fi."
@@ -649,7 +649,7 @@
     },
     "mqtt_listener_stopped": {
       "title": "MQTT panel events stopped for {entry}",
-      "description": "The optional MQTT panel session failed or lost access. HTTPS monitoring is independent. Check the last MQTT result in diagnostics. To retry, set MQTT event listener to Off in Configure and save. Verify that the previous session has ended and the panel code is correct before enabling panel events again."
+      "description": "The optional MQTT panel session failed, lost access or stopped before the panel replied. HTTPS monitoring is independent. Check the last MQTT result in diagnostics. To retry, set MQTT event listener to Off in Configure and save. Verify that the previous session has ended and the panel code is correct before enabling panel events again."
     }
   },
   "services": {

@@ -46,7 +46,7 @@ from .api import (
     partition_number,
     whole_number,
 )
-from .auth import refresh_data
+from .auth import form_data, refresh_data
 from .const import (
     COMMUNICATOR_INTERVAL,
     CONF_AUTOMATIC,
@@ -723,10 +723,11 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Never use HTTPS panel validation for broker credentials or resend an old PIN."""
         if user_input is None:
-            self._mqtt_data = entry.data
+            self._mqtt_data = form_data(entry.data)
             self._mqtt_options = entry.options
         elif (
-            entry.data is not self._mqtt_data or entry.options is not self._mqtt_options
+            form_data(entry.data) != self._mqtt_data
+            or entry.options is not self._mqtt_options
         ):
             return self.async_abort(reason="session_changed")
         errors = {}
@@ -738,7 +739,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             elif error := await self._discover(entry.data[CONF_USERNAME], password):
                 errors["base"] = error
             elif (
-                entry.data is not self._mqtt_data
+                form_data(entry.data) != self._mqtt_data
                 or entry.options is not self._mqtt_options
             ):
                 return self.async_abort(reason="session_changed")
@@ -886,7 +887,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         # write stale form defaults over a newer target or read-only decision.
         if user_input is None:
             self._original_options = entry.options
-            self._original_data = entry.data
+            self._original_data = form_data(entry.data)
         elif self._original_options is not entry.options:
             return self.async_abort(reason="options_changed")
 
@@ -968,7 +969,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         if user_input is not None:
             mode = user_input.get(CONF_MQTT_LISTENER, "off")
             if mode != "off" and (
-                not can_listen or entry.data is not self._original_data
+                not can_listen or form_data(entry.data) != self._original_data
             ):
                 return self.async_abort(reason="options_changed")
             # Rediscovery can replace the coordinator without changing entry.options.
@@ -1021,7 +1022,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     self.hass.config_entries.async_get_entry(entry.entry_id)
                     is not entry
                     or entry.options is not self._original_options
-                    or entry.data is not data
+                    or form_data(entry.data) != form_data(data)
                     or entry.state is not state
                     or (
                         coordinator is not None
