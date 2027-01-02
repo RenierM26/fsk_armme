@@ -119,7 +119,9 @@ async def test_panel_events_only(
     entry = await _https(hass)
     before = _entities(hass, entry.entry_id)
     radio.messages.put(("Panel", _PST))
-    await configure(hass, entry, mqtt_listener="panel")
+    await configure(
+        hass, entry, mqtt_listener="panel", control_policy="full", read_only=False
+    )
     await eventually(lambda: any(e["event"] == "update" for e in events))
     assert events[-1]["partition_count"] == 1 and not events[-1]["zone_count"]
     assert not any(e["event"] == "alarm" for e in events)
@@ -404,7 +406,14 @@ async def test_https_command_observes_grant_change(
     """React to the HTTPS grant change without waiting for the next broker access check."""
     entry = await _https(hass)
     radio.messages.put(("Panel", _PANIC))
-    await configure(hass, entry, automatic_discovery=True, mqtt_listener="panel")
+    await configure(
+        hass,
+        entry,
+        automatic_discovery=True,
+        mqtt_listener="panel",
+        control_policy="full",
+        read_only=False,
+    )
     await eventually(lambda: len([e for e in events if e["event"] == "alarm"]) >= 2)
     assert {e["partition"] for e in events if e["event"] == "alarm"} == {1, 2}
     poller = entry.runtime_data

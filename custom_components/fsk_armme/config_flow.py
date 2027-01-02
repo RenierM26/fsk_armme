@@ -49,6 +49,7 @@ from .api import (
 from .auth import form_data, refresh_data
 from .const import (
     COMMUNICATOR_INTERVAL,
+    CONF_ALLOW_ZONE_BYPASS,
     CONF_AUTOMATIC,
     CONF_COM_INTERVAL,
     CONF_DEVICE_ID,
@@ -158,9 +159,14 @@ def _policy_selector(*, legacy: bool) -> SelectSelector:
     return _ControlSelector(config) if legacy else SelectSelector(config)
 
 
-def _policy_options(policy: str, read_only: bool, stay_only: bool) -> dict[str, Any]:
-    """Preserve old command ceilings unless the owner explicitly changes policy."""
+def _policy_options(
+    policy: str, read_only: bool, stay_only: bool, *, allow_bypass: bool = False
+) -> dict[str, Any]:
+    """Never infer bypass consent from a policy or retain it under a narrower one."""
     return {
+        CONF_ALLOW_ZONE_BYPASS: allow_bypass is True
+        and not read_only
+        and (policy == "full" or (policy == "legacy" and not stay_only)),
         CONF_POLICY: "legacy" if policy == "restricted" else policy,
         CONF_READ_ONLY: read_only or policy == "monitor",
         CONF_STAY_ONLY: policy == "restricted" or (policy == "legacy" and stay_only),
@@ -512,7 +518,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             DEFAULT_PARTITION,
         )
         read_only = False
-        policy = "monitor" if self._automatic else "legacy"
+        policy = "monitor"
         if user_input is not None:
             # Only an explicit opt-out on the retry form switches to manual.
             self._automatic = user_input.get(CONF_AUTOMATIC, self._automatic)
@@ -562,7 +568,12 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_PARTITION: partition,
                         CONF_UPDATE_INTERVAL: _DEFAULT_SECONDS,
                         CONF_AUTOMATIC: self._automatic,
-                        **_policy_options(policy, read_only, False),
+                        **_policy_options(
+                            policy,
+                            read_only,
+                            False,
+                            allow_bypass=user_input[CONF_ALLOW_ZONE_BYPASS],
+                        ),
                     },
                 )
 
@@ -590,6 +601,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                         }
                     ),
                     _policy_field(policy): _policy_selector(legacy=not self._automatic),
+                    probatio.Required(CONF_ALLOW_ZONE_BYPASS, default=False): bool,
                 }
             ),
             errors=errors,
@@ -924,6 +936,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         wifi = entry.options.get(CONF_WIFI, "off")
         read_only = entry.options.get(CONF_READ_ONLY, False) is not False
         stay_only = entry.options.get(CONF_STAY_ONLY, False) is True
+        allow_bypass = entry.options.get(CONF_ALLOW_ZONE_BYPASS) is True
         automatic = entry.options.get(CONF_AUTOMATIC) is True
         policy = entry.options.get(CONF_POLICY, "legacy")
         legacy = policy == "legacy"
@@ -965,8 +978,10 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         errors = {}
         if user_input is not None:
             mode = user_input.get(CONF_MQTT_LISTENER, "off")
-            if mode != "off" and (
-                not can_listen or form_data(entry.data) != self._original_data
+            allow_bypass = user_input[CONF_ALLOW_ZONE_BYPASS] is True
+            if (mode != "off" and not can_listen) or (
+                (mode != "off" or allow_bypass)
+                and form_data(entry.data) != self._original_data
             ):
                 return self.async_abort(reason="options_changed")
             # Rediscovery can replace the coordinator without changing entry.options.
@@ -1091,7 +1106,9 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                         CONF_WIFI: wifi,
                         CONF_SESSION_TIMEOUT: timeout,
                         CONF_AUTOMATIC: user_input[CONF_AUTOMATIC],
-                        **_policy_options(policy, read_only, stay_only),
+                        **_policy_options(
+                            policy, read_only, stay_only, allow_bypass=allow_bypass
+                        ),
                         CONF_EXTRA_PARTITIONS: [n for n in extra if n != target],
                     },
                 )
@@ -1124,6 +1141,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             ),
             probatio.Required(CONF_AUTOMATIC, default=automatic): bool,
             _policy_field(policy): _policy_selector(legacy=legacy),
+            probatio.Required(CONF_ALLOW_ZONE_BYPASS, default=allow_bypass): bool,
             probatio.Required(
                 CONF_SESSION_TIMEOUT, default=str(timeout or 0)
             ): SelectSelector(

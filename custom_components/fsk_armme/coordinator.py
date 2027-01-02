@@ -63,6 +63,7 @@ from .api import (
 from .auth import EntryAuth
 from .const import (
     COMMUNICATOR_INTERVAL,
+    CONF_ALLOW_ZONE_BYPASS,
     CONF_AUTOMATIC,
     CONF_COM_INTERVAL,
     CONF_EXTRA_PARTITIONS,
@@ -143,6 +144,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
                 translation_domain=DOMAIN, translation_key="invalid_partition"
             )
         self.partition = partition
+        self._allow_zone_bypass = entry.options.get(CONF_ALLOW_ZONE_BYPASS) is True
         self._read_only = entry.options.get(CONF_READ_ONLY, False) is not False
         self._stay_only = entry.options.get(CONF_STAY_ONLY, False)
         self.automatic = entry.options.get(CONF_AUTOMATIC) is True
@@ -971,6 +973,14 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         return control_blocked_reason(self.device, self.capability, partition)
 
     @property
+    def _bypass_enabled(self) -> bool:
+        """Honor revocation immediately, but never grant access before reload."""
+        return (
+            self._allow_zone_bypass
+            and self.entry.options.get(CONF_ALLOW_ZONE_BYPASS) is True
+        )
+
+    @property
     def bypass_blocked_reason(self) -> str | None:
         """Explain capability and access checks without exposing a zone or panel name."""
         if reason := self._control_blocked_reason(self.partition):
@@ -979,6 +989,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             return "stay_only"
         if self.arm_only:
             return "arm_only"
+        if not self._bypass_enabled:
+            return "bypass_disabled"
         if reason := sdk_bypass_blocked_reason(self.capability):
             return reason
         if not self.last_update_success or not self.data.partition_available:
@@ -1011,6 +1023,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             key = "stay_only"
         elif self.arm_only and mode not in ("stay", "away", "sleep"):
             key = "arm_only"
+        elif mode is None and not self._bypass_enabled:
+            key = "bypass_disabled"
         else:
             return
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key=key)

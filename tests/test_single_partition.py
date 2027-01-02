@@ -51,7 +51,14 @@ async def enroll(
     """Enroll through the native setup flow."""
     form = await user_flow(hass)
     result = await hass.config_entries.flow.async_configure(
-        form["flow_id"], dict(PANEL, partition=str(number), read_only=read_only)
+        form["flow_id"],
+        dict(
+            PANEL,
+            partition=str(number),
+            read_only=read_only,
+            control_policy="legacy",
+            allow_zone_bypass=not read_only,
+        ),
     )
     await hass.async_block_till_done()
     entry: ArmmeConfigEntry = result["result"]

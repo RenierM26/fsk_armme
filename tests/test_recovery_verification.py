@@ -48,7 +48,7 @@ async def test_malformed_labels_do_not_erase_verified_identity(
     del panel.devices[0]["SerialNo"]
     form = await user_flow(hass)
     result = await hass.config_entries.flow.async_configure(
-        form["flow_id"], dict(PANEL)
+        form["flow_id"], dict(PANEL, control_policy="full")
     )
     await hass.async_block_till_done()
     entry: ArmmeConfigEntry = result["result"]
