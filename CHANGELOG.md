@@ -22,6 +22,13 @@
   only** or **Full where supported** and clear **Read-only mode**. Correcting
   the panel code format during setup preserves an eligible bypass selection
   for the same panel and primary partition only.
+- Home Assistant now manages the HTTPS schedule instead of an interval
+  field in Configure. Existing intervals are preserved. New entries use
+  30 seconds. For another schedule, see [Custom polling](README.md#custom-polling).
+  Diagnostics distinguish the polling preference from the saved interval.
+- Clarified setup, reauthentication and MQTT options. After the manual
+  session review timer fires, a lagging system clock no longer offers the
+  short confirmation form. Automatic recovery deadlines are unchanged.
 
 ## [0.5.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.5.0) — 2026-12-29
 

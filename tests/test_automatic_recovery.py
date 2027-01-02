@@ -411,3 +411,27 @@ async def test_disabled_entry_stays_offline(
     await clock.advance(hass, 3600)
     assert not clock.timers
     assert panel.calls["Open"] == 2
+
+
+async def test_manual_review_with_lagging_wall_clock(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    clock: RecoveryClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed manual review must not offer the short confirmation form."""
+    panel.fail["Close"] = (503, {})
+    await entry.runtime_data.async_refresh()
+    panel.fail.clear()
+    before = panel.calls.copy()
+    # Core schedules by elapsed time. The wall clock can still be just short.
+    monkeypatch.setattr(session_recovery, "time", lambda: clock.now - 0.1)
+    await clock.advance(hass, 300)
+    assert_entry_state(entry, ConfigEntryState.SETUP_ERROR)
+    assert CONF_SESSION_UNCONFIRMED in entry.data
+    assert panel.calls == before
+    await confirm_after_review(hass, entry, panel)
+    assert_entry_state(entry, ConfigEntryState.LOADED)
+    assert panel.calls["Open"] == before["Open"] + 1
+    assert panel.calls["Close"] == before["Close"] + 1

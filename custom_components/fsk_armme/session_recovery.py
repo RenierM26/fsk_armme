@@ -189,6 +189,14 @@ def defer_session(
             and hass.config_entries.async_get_entry(entry.entry_id) is entry
             and entry.data.get(key) == guard
         ):
+            # Core's elapsed-time timer can finish before the wall clock
+            # reaches review_at. Do not offer the short confirmation form
+            # after a manual review, or change an automatic expiry wait.
+            if delay is None and not rejected and (now := time()) < guard["review_at"]:
+                reviewed: _Incident = {**guard, "review_at": now}
+                hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, key: reviewed}
+                )
             hass.config_entries.async_schedule_reload(entry.entry_id)
 
     cancel_timer = async_call_later(

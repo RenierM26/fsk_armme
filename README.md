@@ -268,8 +268,9 @@ raw code can be older than the carrier. **Active communication path** shows
 Wi-Fi only when the same radio message reports link 1 and both Wi-Fi flags
 are true. Partial radio updates clear it. No fallback or active SIM is inferred.
 
-**Show the last four SIM card digits** is off by default. Enable at setup
-or under **Configure** to see a masked suffix if a valid ICCID is reported.
+**Show the last four SIM card digits** is off by default. Enable it at
+setup or choose **Configure → Show the SIM suffix (last four digits)** to
+see a masked suffix if a valid ICCID is reported.
 An explicit null ICCID makes the sensor unavailable until a valid value
 arrives again. The masked suffix may be stored in Home Assistant history.
 The complete identifier is never published. A suffix is neither a unique
@@ -299,7 +300,8 @@ to communicator-only monitoring. This is separate from HTTPS session recovery.
 
 For an MQTT device, open **Developer tools → Events** and listen to
 `fsk_armme_mqtt` before setup or **Reconfigure**. Select **MQTT event
-reports** on the credential form. Leave the panel code blank for
+reports** at setup or **MQTT event reports after reconnecting** when
+reconfiguring. Leave the panel code blank for
 communicator-only reporting. If you were monitoring partitions, leaving the
 code blank removes that monitoring. Leave all reports unselected to turn
 off events and use only the usual subscriptions.
@@ -483,12 +485,14 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
 - **Confirmed session timeout** defaults to **Manual recovery**.
   Choose **30 seconds** or a longer timeout only if you know the maximum
   session lifetime for this panel. See [Session recovery](#session-recovery).
-- **Polling interval** is 30 seconds by default. New intervals must be
-  15–86400 seconds. You can keep a longer interval from 0.2.0 when saving
-  other settings. In automatic mode the interval covers the whole batch.
-  **Communicator refresh interval** controls the cache, not a second poll
-  timer. The default is 300 seconds; 0 requests fresh data on every
-  snapshot (once per batch in automatic mode). Maximum: 86400 seconds.
+- **HTTPS polling** defaults to 30 seconds for the whole entry. This
+  balances alarm update latency against cloud requests and panel sessions.
+  Existing entries keep their saved schedule, including longer legacy
+  intervals, with the previous 15-second minimum. You no longer set the
+  interval in Configure. See [Custom polling](#custom-polling).
+- **Communicator cache duration (seconds)** controls the cache, not a
+  second poll timer. The default is 300 seconds; 0 requests fresh data on
+  every snapshot (once per batch in automatic mode). Maximum: 86400 seconds.
 - **Wi-Fi diagnostics** is **Off** by default. **Status only (no scan)**
   checks Wi-Fi support, whether Wi-Fi is enabled, the router connection
   and the server link on the first normal primary poll and then at most
@@ -504,6 +508,30 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   both on their separate schedules. Address sensors can appear in history;
   the integration omits their values from diagnostic downloads. No mode
   opens extra sessions or runs Wi-Fi checks during commands or recovery.
+
+### Custom polling
+
+To set a different schedule for an HTTPS entry, follow
+[Home Assistant’s custom polling instructions](https://www.home-assistant.io/common-tasks/general/#defining-a-custom-polling-interval):
+
+1. Under **Settings → Devices & services → FSK ArmME (MiFalcon)**, open the
+   entry’s **⋮ → System options**. Turn off **Enable polling for changes**
+   and select **Update**.
+2. Create a time-based automation that calls **Update entity**
+   (`homeassistant.update_entity`) on **one enabled alarm entity** for the
+   entry. This refreshes the shared coordinator, including monitored zones.
+   Do not target every entity or schedule requests faster than 15 seconds.
+3. Check **Last successful poll** in diagnostics. To return to the built-in
+   schedule, disable the automation and turn polling back on.
+
+Without an automation, turning polling off leaves HTTPS readings stale.
+It does not prevent setup reads, command verification or a separately
+enabled recovery check. Native MQTT monitoring remains push-only.
+In an HTTPS diagnostic download, `polling_enabled` reports the Core
+polling preference and `poll_seconds` is the built-in interval, not the
+schedule of an external automation.
+
+### Communication link
 
 **Confirmed communication link** shows **Wi-Fi connected (active route
 unknown)** when HTTPS confirms both router and server connections. Wi-Fi

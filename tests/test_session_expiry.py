@@ -385,3 +385,28 @@ async def test_recovery_selector_and_units(
     before = panel.calls.copy()
     await timer.advance(hass, 30)
     assert panel.calls == before
+
+
+async def test_automatic_wait_uses_elapsed_time_with_lagging_clock(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    timer: RecoveryClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wall-clock drift never shortens or extends the confirmed lifetime."""
+    await configure(hass, entry, session_timeout="30s")
+    panel.fail["Close"] = (503, {})
+    await entry.runtime_data.async_refresh()
+    before = panel.calls.copy()
+    panel.fail.clear()
+    monkeypatch.setattr(session_recovery, "time", lambda: 1.0)
+    await timer.advance(hass, 29)
+    assert panel.calls == before
+    assert CONF_SESSION_UNCONFIRMED in entry.data
+    await timer.advance(hass, 1)
+    assert_entry_state(entry, ConfigEntryState.LOADED)
+    assert CONF_SESSION_UNCONFIRMED not in entry.data
+    assert panel.calls["Open"] == before["Open"] + 1
+    assert panel.calls["Close"] == before["Close"] + 1
+    assert not any(panel.calls[k] for k in ("AwayArm", "Disarm", "ZoneBypass"))

@@ -232,6 +232,7 @@ async def async_get_config_entry_diagnostics(
             "always_available_enabled": snapshot.health.always_available_enabled,
             "communicator_ac_failure": snapshot.health.communicator_ac_failure,
         },
+        "polling_enabled": not entry.pref_disable_polling,
         "poll_seconds": coordinator.update_interval.total_seconds()
         if coordinator.update_interval
         else None,

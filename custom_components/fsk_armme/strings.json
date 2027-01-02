@@ -21,9 +21,9 @@
           "device_id": "Alarm panel",
           "panel_code": "Panel code",
           "partition": "Primary partition",
-          "automatic_discovery": "Discover all assigned HTTPS partitions",
-          "read_only": "Read-only mode",
-          "control_policy": "Control policy",
+          "automatic_discovery": "Use automatic HTTPS discovery",
+          "read_only": "Start in read-only mode",
+          "control_policy": "Initial control policy",
           "allow_zone_bypass": "Enable zone bypass switches for this entry"
         },
         "data_description": {
@@ -35,21 +35,21 @@
         "title": "Reauthenticate ArmME",
         "description": "Update your ArmME credentials. For MQTT devices, leave the panel code blank for communicator data only. Entering a code starts panel monitoring and resends it about every 170 seconds. Saving HTTPS credentials turns off the optional MQTT event listener. You can enable it again in Configure.",
         "data": {
-          "password": "Password",
-          "panel_code": "Panel code"
+          "password": "Current ArmME password",
+          "panel_code": "Current panel code"
         }
       },
       "reconfigure": {
         "title": "Update ArmME credentials",
         "description": "Enter your account password. For HTTPS, enter the numeric panel code. When restoring a retired MQTT-only preview, verify the previous session ended first; HTTPS resumes in Monitor only mode. For an MQTT device, leave the code blank for communicator data only or enter it to renew a panel session about every 170 seconds. Saving HTTPS credentials turns off the optional MQTT event listener. You can enable it again in Configure.",
         "data": {
-          "password": "Password",
-          "panel_code": "Panel code",
-          "session_ended": "I confirmed the previous panel session has ended",
-          "mqtt_reports": "MQTT event reports"
+          "password": "ArmME account password",
+          "panel_code": "Panel code for this device",
+          "session_ended": "I verified that the previous session ended before reconnecting",
+          "mqtt_reports": "MQTT event reports after reconnecting"
         },
         "data_description": {
-          "mqtt_reports": "Optional. Listen for fsk_armme_mqtt in Developer tools → Events. Any selection includes connection details. Extra topics are passive, but if the broker refuses one, monitoring stops. Clear the selection to use standard subscriptions."
+          "mqtt_reports": "Listen for fsk_armme_mqtt in Developer tools → Events. Selected reports include connection details. A refused extra topic stops monitoring. Clear all selections to return to standard subscriptions."
         }
       },
       "confirm_session": {
@@ -63,7 +63,7 @@
       "select_panel": {
         "title": "Choose an ArmME panel",
         "data": {
-          "device_id": "Alarm panel"
+          "device_id": "ArmME device"
         }
       },
       "mqtt_device": {
@@ -87,7 +87,7 @@
       "invalid_code": "Enter the numeric panel code using digits 0–9.",
       "confirmation_required": "Check the previous session before continuing.",
       "confirm_zone_bypass": "The primary partition changed. Choose whether to enable bypass for this partition and re-enter the panel code.",
-      "automatic_unavailable": "This panel doesn't report the HTTPS capabilities required for automatic discovery. Turn off Discover all assigned HTTPS partitions to monitor the selected partition manually.",
+      "automatic_unavailable": "This panel doesn't report the HTTPS capabilities required for automatic discovery. Turn off “Use automatic HTTPS discovery” to monitor the selected partition manually.",
       "cannot_verify_partition": "ArmME couldn't verify this device, its partition count or your access. Check the panel and try again.",
       "partition_names_changed": "The selected partition name changed. Check the current name and number before confirming.",
       "invalid_partition": "Select an existing positive, whole partition number."
@@ -106,10 +106,9 @@
         "description": "Primary partition: {current}. Changing the primary redirects existing zone and bypass targets. Automatic discovery monitors assigned partitions in one session. Manual extras each use a separate session. Switching discovery mode reloads these settings.",
         "data": {
           "partition": "Primary partition for existing zones and bypass switches",
-          "update_interval": "Polling interval (seconds)",
           "read_only": "Read-only mode",
           "session_timeout": "Confirmed session timeout",
-          "communicator_interval": "Communicator refresh interval (seconds)",
+          "communicator_interval": "Communicator cache duration (seconds)",
           "wifi_diagnostics": "Wi-Fi diagnostics",
           "extra_partitions": "Additional partitions to monitor",
           "automatic_discovery": "Discover all assigned partitions",
@@ -123,7 +122,7 @@
         "data_description": {
           "read_only": "Block all arm, disarm and bypass commands. Monitoring still uses your saved panel code.",
           "session_timeout": "Choose 30 seconds only if that expiry is confirmed for your panel. Custom numbers are whole minutes (5–1440). After the wait, Home Assistant uses the saved code to check status, never to repeat a command. If unsure, keep manual recovery.",
-          "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
+          "communicator_interval": "This does not schedule polls. Use 300 for five minutes or 0 to refresh with each snapshot.",
           "wifi_diagnostics": "Check router and server connectivity every five minutes, not which link is in use. Signal bars require a scan every fifteen minutes. Address modes can store the local IP address, gateway and subnet mask in Home Assistant history.",
           "extra_partitions": "Adds read-only zone sensors. In manual mode, include a partition here to receive its MQTT alarm events. The primary partition is already included.",
           "control_policy": "Monitor only blocks commands. In manual mode, Monitor only also enables Read-only mode. Clear Read-only mode when enabling alarm controls. Arm only permits arming. Full adds disarming on supported bulk panels. Keep existing limits preserves legacy restrictions. Individual-status panels support arming only.",
@@ -138,7 +137,7 @@
         "title": "ArmME MQTT diagnostics",
         "description": "Use Reconfigure to choose event reports or change panel monitoring. The optional SIM suffix may be stored in entity history.",
         "data": {
-          "include_sim_suffix": "Show the last four SIM card digits"
+          "include_sim_suffix": "Show the SIM suffix (last four digits)"
         }
       }
     },
@@ -150,7 +149,7 @@
       "automatic_unavailable": "This panel doesn't report the HTTPS capabilities required for automatic discovery. Nothing was saved. Turn off Discover all assigned partitions to use manual monitoring.",
       "cannot_verify_partition": "ArmME couldn't verify the selected partitions or your access. Nothing was saved. Check the connection, panel and account permissions, or keep the current targets to change other settings.",
       "partition_names_changed": "A selected partition name changed. Nothing was saved. Check the updated names and numbers, then select the partitions again.",
-      "interval_too_short": "For a new polling interval, enter a whole number of seconds from 15 to 86400.",
+      "interval_too_short": "The submitted polling interval is invalid. Reopen Configure without an interval and use System options to manage polling.",
       "invalid_partition": "Select an existing partition.",
       "invalid_session_timeout": "Choose manual recovery, 30 seconds, or a confirmed timeout of 5–1440 whole minutes.",
       "invalid_communicator_interval": "Enter a whole number of seconds from 0 to 86400."
