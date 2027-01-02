@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## [0.6.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.6.0) — 2027-01-02
+
+### Upgrading from 0.5.0
+
 - **Breaking change for Disarm:** Before upgrading, review automations,
   scripts and scenes that disarm a partition. Supply a numeric `code` with
   the action or deliberately configure a default code on that alarm entity
@@ -15,6 +19,15 @@
   changes, enable **Configure → Allow zone bypass switches** with Full
   or unrestricted legacy controls and Read-only mode off. Anyone who can
   control these switches can then use the saved code without entering a PIN.
+- Back up your configuration. Update in Marketplace/HACS or replace the
+  entire `custom_components/fsk_armme` directory and restart Home Assistant.
+  Keep the existing entry and primary partition. The minimum is still
+  **Home Assistant Core 2026.12.3**. Home Assistant installs
+  [pyfskelec 0.5.0](https://pypi.org/project/pyfskelec/0.5.0/) automatically.
+  See [Controls and safety](README.md#controls-and-safety).
+
+### Setup, polling and session recovery
+
 - New manual HTTPS entries now default to **Monitor only**, like automatic
   discovery. Existing alarm control policies, entity IDs and monitoring
   settings are preserved. Bypass status remains available where reported.
