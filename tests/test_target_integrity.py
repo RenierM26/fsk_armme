@@ -52,8 +52,9 @@ async def test_revoked_during_healthy_polling(
     panel.devices[0]["PartitionAccess"] = [{"Partition": 1}]
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
+    data = {"code": PANEL["panel_code"]} if service == "alarm_disarm" else {}
     with suppress(HomeAssistantError):
-        await command(hass, entity_id, service)
+        await command(hass, entity_id, service, **data)
     assert panel.calls[endpoint] == 0, dict(panel.calls)
     assert panel.calls["Open"] == 1  # The poll only.
     assert require_state(hass, GARAGE).attributes["supported_features"] == 0

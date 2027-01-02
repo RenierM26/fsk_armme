@@ -16,7 +16,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service import async_get_all_descriptions
 
-from .conftest import Panel, require_state
+from .conftest import PANEL, Panel, require_state
 from .test_controls import BYPASS, GARAGE, command
 
 
@@ -115,7 +115,7 @@ async def test_stay_action(
     with pytest.raises(ServiceValidationError):
         await stay(hass, 1)
     assert panel.calls["StayArm"] == 1 and panel.calls["Disarm"] == 0
-    await command(hass, GARAGE, "alarm_disarm")
+    await command(hass, GARAGE, "alarm_disarm", code=PANEL["panel_code"])
     await command(hass, GARAGE, "alarm_arm_home")
     assert [p["StayId"] for name, p in panel.posts if name == "StayArm"] == [2, 1]
 
@@ -134,10 +134,12 @@ async def test_read_only_blocks_commands(
     before = panel.calls.copy()
     for mode in ("away", "stay", "sleep", "disarm"):
         with pytest.raises(ServiceValidationError) as exc:
-            await coordinator.async_set_mode(2, mode, None)
+            await coordinator.async_set_mode(
+                2, mode, PANEL["panel_code"] if mode == "disarm" else None
+            )
         assert exc.value.translation_key == "read_only"
     with pytest.raises(HomeAssistantError):
-        await command(hass, GARAGE, "alarm_disarm")
+        await command(hass, GARAGE, "alarm_disarm", code=PANEL["panel_code"])
     with pytest.raises(ServiceValidationError):
         await coordinator.async_set_bypass(1, True)
     with pytest.raises(HomeAssistantError):

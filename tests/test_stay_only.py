@@ -109,12 +109,14 @@ async def test_stay_restrictions(
     key = "read_only" if read_only else "stay_only"
     for entity in (HOUSE, GARAGE):
         with pytest.raises(ServiceValidationError) as err:
-            await command(hass, entity, "alarm_disarm")
+            await command(hass, entity, "alarm_disarm", code=PANEL["panel_code"])
         assert err.value.translation_key == key
     modes: tuple[Mode, ...] = ("away", "sleep", "disarm")
     for mode in modes:
         with pytest.raises(ServiceValidationError):
-            await runtime.async_set_mode(1, mode, None)
+            await runtime.async_set_mode(
+                1, mode, PANEL["panel_code"] if mode == "disarm" else None
+            )
     with pytest.raises(ServiceValidationError):
         await runtime.async_set_bypass(1, True)
     if read_only:
@@ -143,7 +145,7 @@ async def test_restricted_bulk(
     assert require_state(hass, BYPASS).state == "unavailable"
     panel.calls.clear()
     with pytest.raises(ServiceValidationError):
-        await command(hass, GARAGE, "alarm_disarm")
+        await command(hass, GARAGE, "alarm_disarm", code=PANEL["panel_code"])
     with pytest.raises(ServiceValidationError):
         await stay(hass, 2)
     assert not panel.calls

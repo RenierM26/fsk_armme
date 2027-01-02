@@ -163,7 +163,7 @@ async def test_single_only_never_grants_controls(
     assert not current.can_control(7) and not current.can_bypass(1)
     panel.calls.clear()
     with pytest.raises(HomeAssistantError):
-        await current.async_set_mode(7, "disarm", None)
+        await current.async_set_mode(7, "disarm", PANEL["panel_code"])
     with pytest.raises(HomeAssistantError):
         await current.async_set_bypass(1, True)
     assert not panel.calls

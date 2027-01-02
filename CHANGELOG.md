@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Breaking change for Disarm:** Before upgrading, review scripts and
+  automations that disarm a partition. Supply a numeric `code` with the
+  action or deliberately configure a default code on that alarm entity in
+  Home Assistant. A default lets anyone with control of the entity disarm
+  without typing a code. Arming, bypass, entity IDs and monitoring settings
+  are unchanged.
+
 ## [0.5.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.5.0) — 2026-12-29
 
 ### Upgrading from 0.4.0

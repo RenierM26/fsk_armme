@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 
-from .conftest import Panel, assert_entry_state, require_state
+from .conftest import PANEL, Panel, assert_entry_state, require_state
 from .test_automatic_recovery import GARAGE, RecoveryClock
 from .test_monitoring import configure, sensor
 from .test_partition_options import fields
@@ -69,7 +69,7 @@ async def test_recover_status_only(
     await timer.advance(hass, 299)
     await original.async_refresh()
     with pytest.raises(HomeAssistantError):
-        await original.async_set_mode(2, "disarm", None)
+        await original.async_set_mode(2, "disarm", PANEL["panel_code"])
     assert panel.calls == before
     panel.partitions[1]["AwayArmed"] = action != "arm"
     await timer.advance(hass, 1)
@@ -318,7 +318,7 @@ async def test_thirty_second_recovery(
     await timer.advance(hass, 29)
     await original.async_refresh()
     with pytest.raises(HomeAssistantError):
-        await original.async_set_mode(2, "disarm", None)
+        await original.async_set_mode(2, "disarm", PANEL["panel_code"])
     assert panel.calls == before
     assert entry.data[CONF_SESSION_UNCONFIRMED]
     assert require_state(hass, GARAGE).state == "unavailable"

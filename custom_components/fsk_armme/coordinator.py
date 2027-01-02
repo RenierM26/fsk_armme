@@ -1195,8 +1195,10 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         self, number: int, mode: Mode, code: str | None, *, stay_id: int = 1
     ) -> None:
         """Use the SDK's post-command observation, not an optimistic state."""
-        pin = self.entry.data[CONF_PANEL_CODE] if code is None else code
-        if not valid_panel_code(pin):
+        pin = code
+        if pin is None and mode != "disarm":
+            pin = self.entry.data[CONF_PANEL_CODE]
+        if pin is None or not valid_panel_code(pin):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="invalid_code"
             )

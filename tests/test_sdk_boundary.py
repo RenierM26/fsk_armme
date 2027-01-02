@@ -6,7 +6,7 @@ from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 
-from .conftest import Panel, require_state
+from .conftest import PANEL, Panel, require_state
 from .test_controls import GARAGE, HOUSE, command
 from .test_panel_zones import _discover, _panel
 from .test_single_partition import alarm
@@ -32,7 +32,7 @@ async def test_capabilities_are_not_permission(
     with pytest.raises(ServiceValidationError):
         await coordinator.async_set_mode(primary, "stay", None)
     with pytest.raises(ServiceValidationError):
-        await coordinator.async_set_mode(primary, "disarm", None)
+        await coordinator.async_set_mode(primary, "disarm", PANEL["panel_code"])
     with pytest.raises(ServiceValidationError):
         await coordinator.async_set_bypass(1, True)
     assert not panel.calls
@@ -118,7 +118,8 @@ async def test_verified_command_requests(hass: HomeAssistant, panel: Panel) -> N
             await coordinator.async_set_bypass(1, True)
             assert coordinator.panel.primary.zones[0].bypassed
         else:
-            await command(hass, target, action)
+            data = {"code": PANEL["panel_code"]} if action == "alarm_disarm" else {}
+            await command(hass, target, action, **data)
             assert require_state(hass, target).state == (
                 "armed_home" if endpoint == "StayArm" else "disarmed"
             )
