@@ -521,8 +521,12 @@ To set a different schedule for an HTTPS entry, follow
    (`homeassistant.update_entity`) on **one enabled alarm entity** for the
    entry. This refreshes the shared coordinator, including monitored zones.
    Do not target every entity or schedule requests faster than 15 seconds.
-3. Check **Last successful poll** in diagnostics. To return to the built-in
-   schedule, disable the automation and turn polling back on.
+3. Verify that the timestamp advances after each scheduled run. Enable
+   the **Last successful poll** diagnostic sensor (disabled by default),
+   or compare `data.poll_health.last_success` in two diagnostic downloads
+   taken before and after a scheduled run.
+4. To return to the built-in schedule, disable the automation and turn
+   polling back on.
 
 Without an automation, turning polling off leaves HTTPS readings stale.
 It does not prevent setup reads, command verification or a separately
@@ -838,7 +842,9 @@ To recover manually:
 1. Verify independently that the previous session ended. **If you cannot
    verify this, leave the session blocked.**
 2. Go to **Settings → Devices & services → FSK ArmME (MiFalcon) → Reconfigure**.
-   Confirm the session ended and correct the code if needed. A reload or
+   Confirm the session ended and correct the code if needed. After the
+   five-minute manual review, you must also enter the account password
+   and panel code, even if the system clock moves backward. A reload or
    account reauthentication is not confirmation.
 
 **Automatic status recovery (opt-in).** Under **Settings → Devices &

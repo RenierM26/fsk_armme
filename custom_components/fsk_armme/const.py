@@ -35,6 +35,7 @@ CONF_MQTT_LISTENER_REQUEST_SETTINGS = "mqtt_listener_request_settings"
 CONF_SIM_SUFFIX = "include_sim_suffix"
 WIFI_MODES = ("off", "status", "network", "signal", "full")
 CONF_SESSION_UNCONFIRMED = "session_unconfirmed"
+CONF_REVIEWED_SESSION_ID = "reviewed_session_id"
 CONF_SESSION_ENDED = "session_ended"
 CONF_SESSION_TIMEOUT = "session_timeout"
 CONF_OPEN_REJECTED = "open_rejected"

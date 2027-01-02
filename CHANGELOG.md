@@ -27,8 +27,9 @@
   30 seconds. For another schedule, see [Custom polling](README.md#custom-polling).
   Diagnostics distinguish the polling preference from the saved interval.
 - Clarified setup, reauthentication and MQTT options. After the manual
-  session review timer fires, a lagging system clock no longer offers the
-  short confirmation form. Automatic recovery deadlines are unchanged.
+  session review timer fires, a slow clock or a later clock rollback
+  cannot restore the short confirmation form. Automatic recovery deadlines
+  are unchanged.
 
 ## [0.5.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.5.0) — 2026-12-29
 

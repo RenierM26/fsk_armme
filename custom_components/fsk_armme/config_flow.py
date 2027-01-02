@@ -70,6 +70,7 @@ from .const import (
     CONF_PENDING_ASSIGNMENT,
     CONF_POLICY,
     CONF_READ_ONLY,
+    CONF_REVIEWED_SESSION_ID,
     CONF_SESSION_ENDED,
     CONF_SESSION_TIMEOUT,
     CONF_SESSION_UNCONFIRMED,
@@ -685,6 +686,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="session_changed")
         data = {**entry.data, **updates}
         data.pop(CONF_SESSION_UNCONFIRMED, None)
+        data.pop(CONF_REVIEWED_SESSION_ID, None)
         data.pop(CONF_OPEN_REJECTED, None)
         if self._preview_options is not None:
             if (
