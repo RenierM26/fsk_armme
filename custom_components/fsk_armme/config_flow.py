@@ -70,6 +70,7 @@ from .const import (
     CONF_PENDING_ASSIGNMENT,
     CONF_POLICY,
     CONF_READ_ONLY,
+    CONF_REVIEWED_SESSION_ID,
     CONF_SESSION_ENDED,
     CONF_SESSION_TIMEOUT,
     CONF_SESSION_UNCONFIRMED,
@@ -78,7 +79,6 @@ from .const import (
     CONF_UPDATE_INTERVAL,
     CONF_WIFI,
     DEFAULT_PARTITION,
-    DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     MIN_UPDATE_INTERVAL,
     POLICIES,
@@ -99,7 +99,6 @@ _REPORTS = SelectSelector(
     )
 )
 _SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
-_DEFAULT_SECONDS = int(DEFAULT_UPDATE_INTERVAL.total_seconds())
 _DEFAULT_COM = int(COMMUNICATOR_INTERVAL.total_seconds())
 # Fall back to a validated number rather than building an unbounded list.
 _MAX_CHOICES = 256
@@ -128,6 +127,25 @@ class _ManualSchema(probatio.Schema):
             data = data.copy()
             data[CONF_POLICY] = data.pop(CONF_STAY_ONLY)
         return super().__call__(data, **kwargs)
+
+
+class _OptionsSchema(probatio.Schema):
+    """Accept old client submissions without advertising a polling setting."""
+
+    def __call__(self, data: Any, **kwargs: Any) -> Any:
+        if not isinstance(data, dict) or CONF_UPDATE_INTERVAL not in data:
+            return super().__call__(data, **kwargs)
+        current = data.copy()
+        interval = current.pop(CONF_UPDATE_INTERVAL)
+        # Pass only this retired field to the existing range checks. Core
+        # must still validate every other field and reject unknown keys.
+        validated = super().__call__(current, **kwargs)
+        validated[CONF_UPDATE_INTERVAL] = interval
+        return validated
+
+
+class _ManualOptionsSchema(_ManualSchema, _OptionsSchema):
+    """Manual options also accept legacy Stay-only clients."""
 
 
 def _listener_off(entry: ArmmeConfigEntry) -> dict[str, Any]:
@@ -585,7 +603,6 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                     data=data,
                     options={
                         CONF_PARTITION: partition,
-                        CONF_UPDATE_INTERVAL: _DEFAULT_SECONDS,
                         CONF_AUTOMATIC: self._automatic,
                         **controls,
                     },
@@ -669,6 +686,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="session_changed")
         data = {**entry.data, **updates}
         data.pop(CONF_SESSION_UNCONFIRMED, None)
+        data.pop(CONF_REVIEWED_SESSION_ID, None)
         data.pop(CONF_OPEN_REJECTED, None)
         if self._preview_options is not None:
             if (
@@ -948,7 +966,6 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         entry = self.config_entry
         current = configured_partition(entry)
         partition = current
-        seconds = entry.options.get(CONF_UPDATE_INTERVAL, _DEFAULT_SECONDS)
         com = entry.options.get(CONF_COM_INTERVAL, _DEFAULT_COM)
         wifi = entry.options.get(CONF_WIFI, "off")
         read_only = entry.options.get(CONF_READ_ONLY, False) is not False
@@ -1014,7 +1031,7 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 return self.async_abort(reason="options_changed")
 
             target = partition_number(user_input[CONF_PARTITION], limit)
-            interval = whole_number(user_input[CONF_UPDATE_INTERVAL])
+            interval = whole_number(user_input.get(CONF_UPDATE_INTERVAL))
             cache = whole_number(user_input[CONF_COM_INTERVAL])
             wifi = user_input[CONF_WIFI]
             timeout = user_input[CONF_SESSION_TIMEOUT]
@@ -1026,11 +1043,15 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
             )
             if target is None:
                 errors[CONF_PARTITION] = "invalid_partition"
-            elif (
+            elif CONF_UPDATE_INTERVAL in user_input and (
                 interval is None
                 or interval < MIN_UPDATE_INTERVAL.total_seconds()
                 # 0.2.0 allowed longer intervals. Only cap new choices.
-                or (interval > 86400 and interval != whole_number(seconds))
+                or (
+                    interval > 86400
+                    and interval
+                    != whole_number(entry.options.get(CONF_UPDATE_INTERVAL))
+                )
             ):
                 errors[CONF_UPDATE_INTERVAL] = "interval_too_short"
             elif cache is None or not 0 <= cache <= 86400:
@@ -1102,6 +1123,10 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
 
             if not errors:
                 options = _listener_off(entry)
+                # New forms leave any existing interval untouched. New entries
+                # use the coordinator default rather than storing a copy of it.
+                if interval is not None:
+                    options[CONF_UPDATE_INTERVAL] = interval
                 if mode != "off":
                     options[CONF_MQTT_LISTENER] = mode
                     options[CONF_MQTT_LISTENER_TOPICS] = user_input.get(
@@ -1118,7 +1143,6 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                     data={
                         **options,
                         CONF_PARTITION: target,
-                        CONF_UPDATE_INTERVAL: interval,
                         CONF_COM_INTERVAL: cache,
                         CONF_WIFI: wifi,
                         CONF_SESSION_TIMEOUT: timeout,
@@ -1134,7 +1158,6 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 extra = saved_extra
             else:
                 partition = target or current
-            seconds = interval if interval is not None else seconds
             com = cache if cache is not None else com
         fields: dict[
             probatio.Marker, SelectSelector | probatio.Coerce[str] | type[bool]
@@ -1143,9 +1166,6 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
                 CONF_PARTITION,
                 default=str(partition) if partition else probatio.UNDEFINED,
             ): _partition_field(choices),
-            probatio.Required(
-                CONF_UPDATE_INTERVAL, default=str(seconds)
-            ): probatio.Coerce(str),
             probatio.Required(CONF_COM_INTERVAL, default=str(com)): probatio.Coerce(
                 str
             ),
@@ -1232,6 +1252,6 @@ class ArmmeOptionsFlow(OptionsFlowWithReload):
         return self.async_show_form(
             step_id="init",
             description_placeholders={"current": str(current) if current else "—"},
-            data_schema=(probatio.Schema if automatic else _ManualSchema)(fields),
+            data_schema=(_OptionsSchema if automatic else _ManualOptionsSchema)(fields),
             errors=errors,
         )

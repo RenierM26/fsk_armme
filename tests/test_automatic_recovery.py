@@ -7,7 +7,11 @@ from datetime import UTC, datetime
 import pytest
 
 from custom_components.fsk_armme import session_recovery
-from custom_components.fsk_armme.const import CONF_SESSION_UNCONFIRMED, DOMAIN
+from custom_components.fsk_armme.const import (
+    CONF_REVIEWED_SESSION_ID,
+    CONF_SESSION_UNCONFIRMED,
+    DOMAIN,
+)
 from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
@@ -411,3 +415,66 @@ async def test_disabled_entry_stays_offline(
     await clock.advance(hass, 3600)
     assert not clock.timers
     assert panel.calls["Open"] == 2
+
+
+async def test_manual_review_with_lagging_wall_clock(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    clock: RecoveryClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed manual review must not offer the short confirmation form."""
+    panel.fail["Close"] = (503, {})
+    await entry.runtime_data.async_refresh()
+    panel.fail.clear()
+    before = panel.calls.copy()
+    # Core schedules by elapsed time. The wall clock can still be just short.
+    monkeypatch.setattr(session_recovery, "time", lambda: clock.now - 0.1)
+    await clock.advance(hass, 300)
+    assert_entry_state(entry, ConfigEntryState.SETUP_ERROR)
+    assert CONF_SESSION_UNCONFIRMED in entry.data
+    assert panel.calls == before
+    await confirm_after_review(hass, entry, panel)
+    assert_entry_state(entry, ConfigEntryState.LOADED)
+    assert panel.calls["Open"] == before["Open"] + 1
+    assert panel.calls["Close"] == before["Close"] + 1
+
+
+@pytest.mark.parametrize("stale_form", [False, True])
+async def test_manual_review_survives_clock_rollback(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    clock: RecoveryClock,
+    monkeypatch: pytest.MonkeyPatch,
+    stale_form: bool,
+) -> None:
+    """Rolling back wall time after review must not revive a short confirmation."""
+    panel.fail["Close"] = (503, {})
+    await entry.runtime_data.async_refresh()
+    panel.fail.clear()
+    before = panel.calls.copy()
+    flow = hass.config_entries.flow
+    if stale_form:
+        form = await flow.async_init(
+            DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+        )
+        assert form["step_id"] == "confirm_session"
+
+    await clock.advance(hass, 300)
+    assert_entry_state(entry, ConfigEntryState.SETUP_ERROR)
+    assert session_recovery.require_credentials(entry)
+    monkeypatch.setattr(session_recovery, "time", lambda: clock.now - 3600)
+    if stale_form:
+        result = await flow.async_configure(form["flow_id"], {"session_ended": True})
+        assert result["reason"] == "session_changed"
+    assert not await hass.config_entries.async_reload(entry.entry_id)
+    assert session_recovery.require_credentials(entry)
+    assert panel.calls == before
+    await confirm_after_review(hass, entry, panel)
+    assert_entry_state(entry, ConfigEntryState.LOADED)
+    assert CONF_SESSION_UNCONFIRMED not in entry.data
+    assert CONF_REVIEWED_SESSION_ID not in entry.data
+    assert panel.calls["Open"] == before["Open"] + 1
+    assert panel.calls["Close"] == before["Close"] + 1

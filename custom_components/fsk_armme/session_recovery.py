@@ -14,6 +14,7 @@ from homeassistant.util.hass_dict import HassKey
 
 from .const import (
     CONF_OPEN_REJECTED,
+    CONF_REVIEWED_SESSION_ID,
     CONF_SESSION_TIMEOUT,
     CONF_SESSION_UNCONFIRMED,
     DOMAIN,
@@ -146,11 +147,12 @@ def async_clear_block(hass: HomeAssistant, entry: ArmmeConfigEntry | MqttEntry) 
 
 
 def require_credentials(entry: ArmmeConfigEntry) -> bool:
-    """Never offer stored credentials after rejection or a legacy timed retry."""
+    """Never offer stored credentials for a reviewed, rejected or unknown incident."""
     guard = entry.data.get(CONF_SESSION_UNCONFIRMED)
     return (
         bool(entry.data.get(CONF_OPEN_REJECTED))
         or not _known_incident(guard)
+        or entry.data.get(CONF_REVIEWED_SESSION_ID) == guard["id"]
         or time() >= guard["review_at"]
     )
 
@@ -167,7 +169,10 @@ def defer_session(
         "id": uuid4().hex,
         "review_at": time() + _REVIEW_DELAY,
     }
-    hass.config_entries.async_update_entry(entry, data={**entry.data, key: guard})
+    data = {**entry.data, key: guard}
+    if not rejected:
+        data.pop(CONF_REVIEWED_SESSION_ID, None)
+    hass.config_entries.async_update_entry(entry, data=data)
     reason = blocked_reason(entry)
     assert reason is not None
     # A new guard is a new incident, even when the reason is unchanged.
@@ -189,6 +194,12 @@ def defer_session(
             and hass.config_entries.async_get_entry(entry.entry_id) is entry
             and entry.data.get(key) == guard
         ):
+            # A completed manual review is final even if wall time rolls back.
+            # Keep the versioned incident intact: review is not proof of expiry.
+            if delay is None and not rejected:
+                hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, CONF_REVIEWED_SESSION_ID: guard["id"]}
+                )
             hass.config_entries.async_schedule_reload(entry.entry_id)
 
     cancel_timer = async_call_later(

@@ -71,6 +71,7 @@ from .const import (
     CONF_PENDING_ASSIGNMENT,
     CONF_POLICY,
     CONF_READ_ONLY,
+    CONF_REVIEWED_SESSION_ID,
     CONF_SESSION_UNCONFIRMED,
     CONF_STAY_ONLY,
     CONF_UPDATE_INTERVAL,
@@ -819,6 +820,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         data.pop(CONF_PENDING_ASSIGNMENT, None)
         if self._recovering:
             del data[CONF_SESSION_UNCONFIRMED]
+            data.pop(CONF_REVIEWED_SESSION_ID, None)
             self._recovering = False
         self.hass.config_entries.async_update_entry(self.entry, data=data)
         self.auth.data = self.entry.data

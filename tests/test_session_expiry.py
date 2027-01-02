@@ -7,6 +7,7 @@ import pytest
 from custom_components.fsk_armme import session_recovery
 from custom_components.fsk_armme.const import (
     CONF_OPEN_REJECTED,
+    CONF_REVIEWED_SESSION_ID,
     CONF_SESSION_UNCONFIRMED,
     DOMAIN,
 )
@@ -385,3 +386,68 @@ async def test_recovery_selector_and_units(
     before = panel.calls.copy()
     await timer.advance(hass, 30)
     assert panel.calls == before
+
+
+async def test_automatic_wait_uses_elapsed_time_with_lagging_clock(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    timer: RecoveryClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wall-clock drift never shortens or extends the confirmed lifetime."""
+    await configure(hass, entry, session_timeout="30s")
+    panel.fail["Close"] = (503, {})
+    await entry.runtime_data.async_refresh()
+    before = panel.calls.copy()
+    panel.fail.clear()
+    monkeypatch.setattr(session_recovery, "time", lambda: 1.0)
+    await timer.advance(hass, 29)
+    assert panel.calls == before
+    assert CONF_SESSION_UNCONFIRMED in entry.data
+    await timer.advance(hass, 1)
+    assert_entry_state(entry, ConfigEntryState.LOADED)
+    assert CONF_SESSION_UNCONFIRMED not in entry.data
+    assert panel.calls["Open"] == before["Open"] + 1
+    assert panel.calls["Close"] == before["Close"] + 1
+    assert not any(panel.calls[k] for k in ("AwayArm", "Disarm", "ZoneBypass"))
+
+
+@pytest.mark.parametrize("new_incident", [False, True])
+async def test_review_does_not_shorten_automatic_wait(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    timer: RecoveryClock,
+    monkeypatch: pytest.MonkeyPatch,
+    new_incident: bool,
+) -> None:
+    """Keep review bound to one incident, independent of automatic expiry."""
+    monkeypatch.setattr(session_recovery, "time", lambda: timer.now)
+    panel.fail["Close"] = (503, {})
+    await entry.runtime_data.async_refresh()
+    guard = entry.data[CONF_SESSION_UNCONFIRMED]
+    panel.calls.clear()
+    await timer.advance(hass, 300)
+    assert entry.data[CONF_REVIEWED_SESSION_ID] == guard["id"]
+    monkeypatch.setattr(session_recovery, "time", lambda: timer.now - 3600)
+    await configure(hass, entry, session_timeout="30s")
+    await timer.advance(hass, 29)
+    assert not await hass.config_entries.async_reload(entry.entry_id)
+    assert session_recovery.require_credentials(entry)
+    assert not panel.calls
+
+    if not new_incident:
+        panel.fail.clear()
+    await timer.advance(hass, 1)
+    recovered = await hass.config_entries.async_reload(entry.entry_id)
+    assert recovered is not new_incident
+    assert panel.calls["Open"] == panel.calls["Close"] == 1
+    assert CONF_REVIEWED_SESSION_ID not in entry.data
+    if new_incident:
+        assert entry.data[CONF_SESSION_UNCONFIRMED]["id"] != guard["id"]
+        assert not session_recovery.require_credentials(entry)
+        assert_entry_state(entry, ConfigEntryState.SETUP_RETRY)
+    else:
+        assert CONF_SESSION_UNCONFIRMED not in entry.data
+        assert_entry_state(entry, ConfigEntryState.LOADED)
