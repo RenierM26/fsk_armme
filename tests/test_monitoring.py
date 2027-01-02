@@ -16,7 +16,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service import async_get_all_descriptions
 
-from .conftest import Panel, require_state
+from .conftest import PANEL, Panel, require_state
 from .test_controls import BYPASS, GARAGE, command
 
 
@@ -115,7 +115,7 @@ async def test_stay_action(
     with pytest.raises(ServiceValidationError):
         await stay(hass, 1)
     assert panel.calls["StayArm"] == 1 and panel.calls["Disarm"] == 0
-    await command(hass, GARAGE, "alarm_disarm")
+    await command(hass, GARAGE, "alarm_disarm", code=PANEL["panel_code"])
     await command(hass, GARAGE, "alarm_arm_home")
     assert [p["StayId"] for name, p in panel.posts if name == "StayArm"] == [2, 1]
 
@@ -134,10 +134,12 @@ async def test_read_only_blocks_commands(
     before = panel.calls.copy()
     for mode in ("away", "stay", "sleep", "disarm"):
         with pytest.raises(ServiceValidationError) as exc:
-            await coordinator.async_set_mode(2, mode, None)
+            await coordinator.async_set_mode(
+                2, mode, PANEL["panel_code"] if mode == "disarm" else None
+            )
         assert exc.value.translation_key == "read_only"
     with pytest.raises(HomeAssistantError):
-        await command(hass, GARAGE, "alarm_disarm")
+        await command(hass, GARAGE, "alarm_disarm", code=PANEL["panel_code"])
     with pytest.raises(ServiceValidationError):
         await coordinator.async_set_bypass(1, True)
     with pytest.raises(HomeAssistantError):
@@ -145,6 +147,43 @@ async def test_read_only_blocks_commands(
     assert panel.calls == before
     await configure(hass, entry, read_only=False)
     assert require_state(hass, BYPASS).state == "off"
+
+
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [
+        ({"read_only": True}, "read_only"),
+        ({"stay_only": True}, "stay_only"),
+        ({"control_policy": "arm_only"}, "arm_only"),
+        ({"read_only": True, "stay_only": True}, "read_only"),
+    ],
+    ids=["read-only", "stay-only", "arm-only", "read-only-over-stay-only"],
+)
+async def test_disarm_policy_precedes_code(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    options: dict[str, object],
+    reason: str,
+) -> None:
+    """An entry that forbids disarming must not ask for a different code."""
+    panel.partitions[1]["AwayArmed"] = True
+    await configure(hass, entry, **options)
+    before = panel.calls.copy()
+    for data in (
+        {},
+        {"code": ""},
+        {"code": "not-digits"},
+        {"code": PANEL["panel_code"]},
+    ):
+        with pytest.raises(ServiceValidationError) as exc:
+            await command(hass, GARAGE, "alarm_disarm", **data)
+        assert exc.value.translation_key == reason
+    with pytest.raises(ServiceValidationError) as exc:
+        await entry.runtime_data.async_set_mode(2, "disarm", None)
+    assert exc.value.translation_key == reason
+    assert panel.calls == before
+    assert require_state(hass, GARAGE).state == "armed_away"
 
 
 async def test_queued_control_during_lockdown(

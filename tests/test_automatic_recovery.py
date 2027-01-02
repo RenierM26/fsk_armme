@@ -148,7 +148,7 @@ async def test_guard_survives_reload_no_replay(
     for _ in range(2):
         await coordinator.async_refresh()
         with pytest.raises(HomeAssistantError):
-            await coordinator.async_set_mode(2, "disarm", None)
+            await coordinator.async_set_mode(2, "disarm", PANEL["panel_code"])
         with pytest.raises(HomeAssistantError):
             await coordinator.async_set_bypass(1, True)
     for _ in range(2):

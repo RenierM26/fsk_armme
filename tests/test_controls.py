@@ -1,6 +1,7 @@
 """Exercise real HA services and count writes on the loopback server."""
 
 import asyncio
+from unittest.mock import patch
 
 import pytest
 
@@ -8,10 +9,12 @@ from custom_components.fsk_armme.coordinator import ArmmeConfigEntry
 from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelEntityFeature as Feature,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.state import async_reproduce_state
 
-from .conftest import Panel, require_state
+from .conftest import PANEL, Panel, require_state
 
 GARAGE = "alarm_control_panel.test_panel_garage"
 HOUSE = "alarm_control_panel.test_panel_house"
@@ -59,12 +62,95 @@ async def test_verified_modes(
     assert payload["Partition"] == 2 and payload["PanelCode"] == "0099"
     await command(hass, GARAGE, service)
     assert panel.calls[endpoint] == 1
-    await command(hass, GARAGE, "alarm_disarm")
+    await command(hass, GARAGE, "alarm_disarm", code=PANEL["panel_code"])
     assert require_state(hass, GARAGE).state == "disarmed"
     assert panel.calls["Disarm"] == 1
     assert (
         next(p for name, p in panel.posts if name == "Disarm")["PanelCode"] == "001234"
     )
+
+
+@pytest.mark.parametrize("code", [None, "", "   ", "not-digits"])
+async def test_disarm_requires_code(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel, code: str | None
+) -> None:
+    """Reject missing or invalid action codes before contacting the coordinator."""
+    await command(hass, GARAGE, "alarm_arm_away")
+    before = panel.calls.copy()
+    data = {} if code is None else {"code": code}
+    with patch.object(
+        entry.runtime_data, "async_set_mode", wraps=entry.runtime_data.async_set_mode
+    ) as set_mode:
+        with pytest.raises(ServiceValidationError) as exc:
+            await command(hass, GARAGE, "alarm_disarm", **data)
+        assert exc.value.translation_key == "invalid_code"
+        set_mode.assert_not_called()
+    assert panel.calls == before
+    assert require_state(hass, GARAGE).state == "armed_away"
+
+
+async def test_coordinator_requires_disarm_code(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Only arm requests may use the monitoring code as a fallback."""
+    await command(hass, GARAGE, "alarm_arm_away")
+    before = panel.calls.copy()
+    with pytest.raises(ServiceValidationError) as exc:
+        await entry.runtime_data.async_set_mode(2, "disarm", None)
+    assert exc.value.translation_key == "invalid_code"
+    assert panel.calls == before
+    assert require_state(hass, GARAGE).state == "armed_away"
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [({}, "0042"), ({"code": ""}, "0042"), ({"code": "0099"}, "0099")],
+    ids=["entity-default", "empty-with-default", "explicit-override"],
+)
+async def test_disarm_entity_default(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    data: dict[str, str],
+    expected: str,
+) -> None:
+    """Use the code Home Assistant supplies, preserving leading zeros."""
+    await command(hass, GARAGE, "alarm_arm_away")
+    er.async_get(hass).async_update_entity_options(
+        GARAGE, "alarm_control_panel", {"default_code": "0042"}
+    )
+    await hass.async_block_till_done()
+    await command(hass, GARAGE, "alarm_disarm", **data)
+    assert require_state(hass, GARAGE).state == "disarmed"
+    assert [p["PanelCode"] for name, p in panel.posts if name == "Disarm"] == [expected]
+
+
+async def test_scene_disarm_requires_target_default(
+    hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
+) -> None:
+    """Scenes restore alarm state without passing an action code."""
+    await command(hass, GARAGE, "alarm_arm_away")
+    registry = er.async_get(hass)
+    registry.async_update_entity_options(
+        HOUSE, "alarm_control_panel", {"default_code": "0055"}
+    )
+    await hass.async_block_till_done()
+    target = State(GARAGE, "disarmed")
+    before = panel.calls.copy()
+    with pytest.raises(ServiceValidationError) as exc:
+        await async_reproduce_state(hass, target)
+    assert exc.value.translation_key == "invalid_code"
+    assert panel.calls == before
+    assert require_state(hass, GARAGE).state == "armed_away"
+
+    registry.async_update_entity_options(
+        GARAGE, "alarm_control_panel", {"default_code": "0042"}
+    )
+    await hass.async_block_till_done()
+    await async_reproduce_state(hass, target)
+    await hass.async_block_till_done()
+    assert require_state(hass, GARAGE).state == "disarmed"
+    assert [p["PanelCode"] for name, p in panel.posts if name == "Disarm"] == ["0042"]
 
 
 async def test_verified_zone(
@@ -142,7 +228,7 @@ async def test_support_and_access(
         or require_state(hass, BYPASS).state == "unavailable"
     )
     with pytest.raises(ServiceValidationError):
-        await entry.runtime_data.async_set_mode(2, "disarm", None)
+        await entry.runtime_data.async_set_mode(2, "disarm", PANEL["panel_code"])
     assert panel.calls["Disarm"] == 0
     assert panel.calls["Open"] == 2
 
@@ -169,7 +255,7 @@ async def test_transaction_drains_before_reload(
     assert panel.calls["AwayArm"] == 1
     assert require_state(hass, GARAGE).state == "armed_away"
     with pytest.raises(HomeAssistantError):
-        await coordinator.async_set_mode(2, "disarm", None)
+        await coordinator.async_set_mode(2, "disarm", PANEL["panel_code"])
     assert panel.calls["Disarm"] == 0
 
 

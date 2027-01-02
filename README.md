@@ -679,7 +679,19 @@ system details and may include device names or internal IDs outside ArmME's data
   partition immediately and up to four more times (five seconds apart during
   exit delay, one second otherwise). No other partition is updated by that
   command. Disarm and bypass are never enabled on this route.
-- If no action code is supplied, the integration uses the configured panel
+- **Disarm requires a numeric panel code.** Enter it on the keypad or supply
+  `code` in the `alarm_control_panel.alarm_disarm` action. Preserve leading
+  zeros by passing the code as a string. Before upgrading, review automations,
+  scripts and scenes that disarm a partition.
+- **Scenes** that restore `disarmed` do not pass a code. Without a default
+  code on that partition's alarm entity, the partition stays armed. If you
+  prefer not to set a default, remove the alarm from the scene and use a
+  separate Disarm action with a code in a script or automation.
+- To disarm without typing, set a **Default code** in Home Assistant's
+  settings for the intended alarm entity. Home Assistant supplies it when
+  the action code is empty or omitted. Anyone who can control that entity
+  can then disarm it without entering a code.
+- Arming without an action or entity default code uses the configured panel
   code. Bypass switches use that stored code too. Restrict access to these
   entities and protect your Home Assistant configuration and backups.
 - An acknowledgement alone is not success. The SDK sends a command at most

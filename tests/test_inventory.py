@@ -146,7 +146,7 @@ async def test_auto_arm_profile(hass: HomeAssistant, panel: Panel, bulk: bool) -
     assert entry.runtime_data.bypass_blocked_reason == "arm_only"
     panel.calls.clear()
     with pytest.raises(ServiceValidationError):
-        await entry.runtime_data.async_set_mode(2, "disarm", None)
+        await entry.runtime_data.async_set_mode(2, "disarm", PANEL["panel_code"])
     with suppress(Unauthorized):
         await hass.services.async_call(
             DOMAIN,
@@ -241,7 +241,7 @@ async def test_individual_policy(
     entry = await _auto(hass, "full")
     panel.calls.clear()
     with pytest.raises(ServiceValidationError):
-        await entry.runtime_data.async_set_mode(7, "disarm", None)
+        await entry.runtime_data.async_set_mode(7, "disarm", PANEL["panel_code"])
     with pytest.raises(ServiceValidationError):
         await entry.runtime_data.async_set_bypass(1, True)
     assert not panel.calls.get("Open")
@@ -403,7 +403,7 @@ async def test_interleaved_access(hass: HomeAssistant, panel: Panel) -> None:
     assert require_state(hass, row).state == "unavailable"
     panel.devices[0]["PartitionAccess"] = [{"Partition": 2}, {"Partition": 7}]
     panel.partitions[6]["AwayArmed"] = True
-    await entry.runtime_data.async_set_mode(2, "disarm", None)
+    await entry.runtime_data.async_set_mode(2, "disarm", PANEL["panel_code"])
     assert require_state(hass, row).state == "unavailable"
     await entry.runtime_data.async_refresh()
     assert require_state(hass, row).state == "armed_away"

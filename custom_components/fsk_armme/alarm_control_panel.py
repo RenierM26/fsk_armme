@@ -3,7 +3,7 @@
 from collections.abc import Callable, Iterator
 from functools import partial
 
-from pyfskelec import AlarmState, supported_modes
+from pyfskelec import AlarmState, supported_modes, valid_panel_code
 
 from homeassistant.components.alarm_control_panel import (
     AlarmControlPanelEntity,
@@ -142,7 +142,12 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
         await self.coordinator.async_set_mode(self._number, "sleep", code)
 
     async def async_alarm_disarm(self, code: str | None = None) -> None:
-        """Disarm this partition."""
+        """Disarm with the action code or entity default supplied by Home Assistant."""
+        self.coordinator.check_command_policy("disarm")
+        if not valid_panel_code(code):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="invalid_code"
+            )
         await self.coordinator.async_set_mode(self._number, "disarm", code)
 
 

@@ -34,10 +34,10 @@ async def test_authorized_command_after_sibling_revoked(
     assert not panel.calls.get("Open", 0)
     assert require_state(hass, HOUSE).attributes["supported_features"]
     with suppress(HomeAssistantError):
-        await command(hass, HOUSE, "alarm_disarm")
+        await command(hass, HOUSE, "alarm_disarm", code=PANEL["panel_code"])
     before = panel.calls.get("Disarm", 0)
     await entry.runtime_data.async_refresh()
-    await command(hass, HOUSE, "alarm_disarm")
+    await command(hass, HOUSE, "alarm_disarm", code=PANEL["panel_code"])
     assert panel.calls["Disarm"] == 1
     assert before == 1
 
@@ -205,12 +205,12 @@ async def test_disarm_after_sibling_observed_revocation(
 
     panel.calls.clear()
     with pytest.raises(HomeAssistantError):
-        await command(hass, HOUSE, "alarm_disarm")
+        await command(hass, HOUSE, "alarm_disarm", code=PANEL["panel_code"])
     assert not panel.calls["Open"] and not panel.calls["Disarm"]
 
     panel.calls.clear()
     panel.devices[0]["PartitionAccess"] = [{"Partition": -1}]
-    await command(hass, HOUSE, "alarm_disarm")
+    await command(hass, HOUSE, "alarm_disarm", code=PANEL["panel_code"])
     assert panel.calls.get("list") == panel.calls.get("GetDeviceProperties") == 1
     assert panel.calls.get("Open") == panel.calls.get("Close") == 1
     assert panel.calls.get("Disarm") == 1
@@ -316,7 +316,7 @@ async def test_extra_revoked_then_restored(
     assert entry.runtime_data.extra_zones == {}
     assert require_state(hass, other).state == "unavailable"
     panel.devices[0]["PartitionAccess"] = [{"Partition": -1}]
-    await command(hass, GARAGE, "alarm_disarm")
+    await command(hass, GARAGE, "alarm_disarm", code=PANEL["panel_code"])
     assert entry.runtime_data.extra_partitions == (1,)
     assert require_state(hass, other).state == "unavailable"
     panel.zones[0]["IsActive"] = False
