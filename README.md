@@ -13,17 +13,23 @@ Neither requires a local broker.
 
 [![Open FSK ArmME in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=RenierM26&repository=fsk_armme&category=integration)
 
-**[Release 0.5.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.5.0)**
+**[Release 0.6.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.6.0)**
 requires **Home Assistant Core 2026.12.3 or later**. The ArmME account
 determines whether each device uses HTTPS or read-only MQTT. Existing HTTPS
 entries keep their monitoring settings. To try automatic partition discovery
 or the optional MQTT listener, open **Configure**.
 
-**Unreleased upgrade notice:** Review automations, scenes and scripts that
-[disarm or change zone bypass](#controls-and-safety). Bypass controls will
-be disabled by default **even for existing entries**. Check the panel for
-bypassed zones before upgrading. Keep your entry and primary partition;
-your existing alarm control policy and monitoring settings are preserved.
+**Before upgrading to 0.6.0:** Review automations, scripts and scenes that
+[disarm or change zone bypass](#controls-and-safety).
+
+- **Disarm** no longer falls back to the panel code saved during setup.
+  Supply a numeric `code` with the action. Scenes cannot pass a code.
+  An alarm entity’s **Default code** also works, but lets anyone who can
+  control that entity disarm without entering a code.
+- **Zone bypass switches** require permission, even for existing entries.
+  Already bypassed zones stay bypassed. Check them on the keypad or in
+  ArmME before updating. To allow bypass and restore on a supported panel,
+  see [Allow zone bypass switches](#monitoring-options).
 
 **Breaking change when upgrading from 0.4.0, including manual entries:**
 Even with automatic discovery off, zones the panel explicitly excludes from
@@ -99,8 +105,9 @@ turn off discovery on the panel form to monitor a partition manually.
 The first poll checks panel access. Configure each panel only once.
 
 **Already using ArmME?** Keep the existing config entry. The update retains the
-device identifier, entity unique IDs, partition option and polling interval.
-Do not remove and re-add the panel. Under **Configure**, changing the selected
+device identifier, entity unique IDs, partition option, alarm control policy
+and [polling interval](#custom-polling). Do not remove and re-add the panel.
+Under **Configure**, changing the selected
 partition changes which zones the existing zone entities and bypass switches
 refer to. Review any automations using them before changing partitions.
 
