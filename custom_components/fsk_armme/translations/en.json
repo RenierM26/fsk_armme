@@ -27,7 +27,7 @@
           "allow_zone_bypass": "Enable zone bypass switches for this entry"
         },
         "data_description": {
-          "control_policy": "Monitor only is the default. Arm only permits arming. Full also permits disarming on supported bulk panels. Bypass requires separate permission.",
+          "control_policy": "Monitor only is the default. Arm only permits arming. Full also permits disarming on supported bulk panels. Bypass requires separate permission. In manual mode, Monitor only also enables Read-only mode. Clear Read-only mode when enabling alarm controls.",
           "allow_zone_bypass": "Allow anyone with switch control to bypass and restore primary zones using the saved panel code, without a keypad prompt. Requires Full or unrestricted legacy controls."
         }
       },
@@ -86,6 +86,7 @@
       "device_missing": "The configured panel is missing, disabled or no longer matches this account.",
       "invalid_code": "Enter the numeric panel code using digits 0–9.",
       "confirmation_required": "Check the previous session before continuing.",
+      "confirm_zone_bypass": "The primary partition changed. Choose whether to enable bypass for this partition and re-enter the panel code.",
       "automatic_unavailable": "This panel doesn't report the HTTPS capabilities required for automatic discovery. Turn off Discover all assigned HTTPS partitions to monitor the selected partition manually.",
       "cannot_verify_partition": "ArmME couldn't verify this device, its partition count or your access. Check the panel and try again.",
       "partition_names_changed": "The selected partition name changed. Check the current name and number before confirming.",
@@ -125,7 +126,7 @@
           "communicator_interval": "Use 300 for five minutes or 0 to refresh with every snapshot.",
           "wifi_diagnostics": "Check router and server connectivity every five minutes, not which link is in use. Signal bars require a scan every fifteen minutes. Address modes can store the local IP address, gateway and subnet mask in Home Assistant history.",
           "extra_partitions": "Adds read-only zone sensors. In manual mode, include a partition here to receive its MQTT alarm events. The primary partition is already included.",
-          "control_policy": "Monitor only blocks commands. Arm only permits arming. Full adds disarming on supported bulk panels. Keep existing limits preserves legacy restrictions. Individual-status panels support arming only.",
+          "control_policy": "Monitor only blocks commands. In manual mode, Monitor only also enables Read-only mode. Clear Read-only mode when enabling alarm controls. Arm only permits arming. Full adds disarming on supported bulk panels. Keep existing limits preserves legacy restrictions. Individual-status panels support arming only.",
           "allow_zone_bypass": "Anyone with switch control can bypass and restore primary zones using the saved code without entering a PIN. Requires Full or unrestricted legacy controls. A more restrictive policy or Read-only mode turns this off.",
           "mqtt_listener": "Optional second connection to ArmME’s cloud broker using your account credentials. Panel events send your saved panel code and renew about every 170 seconds after a panel reply. In manual mode, MQTT alarms cover only the primary and selected additional partitions, even if HTTPS shows more. Automatic discovery covers all assigned partitions. Listen for fsk_armme_mqtt in Developer tools → Events. After subscribed, the listener waits without a first-event timeout. HTTPS still handles all entities and controls.",
           "mqtt_listener_topics": "Only while the listener is enabled. These passive subscriptions may be silent or refused. A refusal stops the listener, not HTTPS.",

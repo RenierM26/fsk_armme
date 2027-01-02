@@ -18,6 +18,10 @@
 - New manual HTTPS entries now default to **Monitor only**, like automatic
   discovery. Existing alarm control policies, entity IDs and monitoring
   settings are preserved. Bypass status remains available where reported.
+- To switch from **Monitor only** to manual alarm controls, select **Arm
+  only** or **Full where supported** and clear **Read-only mode**. Correcting
+  the panel code format during setup preserves an eligible bypass selection
+  for the same panel and primary partition only.
 
 ## [0.5.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.5.0) — 2026-12-29
 

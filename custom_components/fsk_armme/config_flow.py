@@ -292,6 +292,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
     _choices: list[SelectOptionDict]
     _metadata_pending = False
     _automatic = False
+    _bypass_retry_target: tuple[str, int] | None = None
     _mqtt_data: Mapping[str, Any] | None = None
     _mqtt_options: Mapping[str, Any] | None = None
     _preview_options: Mapping[str, Any] | None = None
@@ -519,19 +520,37 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         read_only = False
         policy = "monitor"
+        retry_target = self._bypass_retry_target
+        self._bypass_retry_target = None
         if user_input is not None:
             # Only an explicit opt-out on the retry form switches to manual.
             self._automatic = user_input.get(CONF_AUTOMATIC, self._automatic)
             target = partition_number(user_input[CONF_PARTITION], self._limit)
             read_only = user_input.get(CONF_READ_ONLY, False)
             policy = user_input[CONF_POLICY]
+            controls = _policy_options(
+                policy,
+                read_only,
+                False,
+                allow_bypass=user_input[CONF_ALLOW_ZONE_BYPASS],
+            )
             if user_input[CONF_DEVICE_ID] != selected:
                 errors["base"] = "device_missing"
             elif target is None:
                 errors[CONF_PARTITION] = "invalid_partition"
+            elif (
+                retry_target is not None
+                and retry_target != (selected, target)
+                and controls[CONF_ALLOW_ZONE_BYPASS]
+            ):
+                # A checked default from a code retry belongs to the old target.
+                partition = target
+                errors[CONF_ALLOW_ZONE_BYPASS] = "confirm_zone_bypass"
             elif not valid_panel_code(user_input[CONF_PANEL_CODE]):
                 partition = target
                 errors[CONF_PANEL_CODE] = "invalid_code"
+                if controls[CONF_ALLOW_ZONE_BYPASS]:
+                    self._bypass_retry_target = (selected, target)
             elif error := await self._async_validate_initial(device, target):
                 if error == "automatic_unavailable":
                     partition = target
@@ -568,12 +587,7 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_PARTITION: partition,
                         CONF_UPDATE_INTERVAL: _DEFAULT_SECONDS,
                         CONF_AUTOMATIC: self._automatic,
-                        **_policy_options(
-                            policy,
-                            read_only,
-                            False,
-                            allow_bypass=user_input[CONF_ALLOW_ZONE_BYPASS],
-                        ),
+                        **controls,
                     },
                 )
 
@@ -601,7 +615,10 @@ class ArmmeConfigFlow(ConfigFlow, domain=DOMAIN):
                         }
                     ),
                     _policy_field(policy): _policy_selector(legacy=not self._automatic),
-                    probatio.Required(CONF_ALLOW_ZONE_BYPASS, default=False): bool,
+                    probatio.Required(
+                        CONF_ALLOW_ZONE_BYPASS,
+                        default=self._bypass_retry_target is not None,
+                    ): bool,
                 }
             ),
             errors=errors,

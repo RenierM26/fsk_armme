@@ -20,6 +20,7 @@ from .conftest import PANEL, USER, Panel, require_state
 from .test_controls import BYPASS, command
 from .test_monitoring import configure, sensor
 from .test_partition_options import fields
+from .test_target_integrity import properties
 
 
 async def _install(
@@ -299,3 +300,148 @@ async def test_bypass_opt_out_survives_form_error(
     await hass.async_block_till_done()
     assert not entry.runtime_data.can_bypass(1)
     assert not panel.calls["ZoneBypass"]
+
+
+@pytest.mark.parametrize("policy", ["arm_only", "full"])
+async def test_manual_read_only_after_monitor(
+    hass: HomeAssistant, panel: Panel, policy: str
+) -> None:
+    """A policy change alone does not clear the manual Read-only switch."""
+    entry = await _install(hass)
+    assert entry.options["read_only"] is True
+    await configure(hass, entry, control_policy=policy)
+    assert entry.runtime_data.read_only and not entry.runtime_data.can_control(2)
+    await configure(hass, entry, read_only=False)
+    assert entry.runtime_data.can_control(2)
+    assert entry.runtime_data.arm_only is (policy == "arm_only")
+    assert not entry.runtime_data.can_bypass(1)
+    assert not panel.calls["ZoneBypass"]
+
+
+@pytest.mark.parametrize(
+    ("automatic", "policy", "keep"),
+    [(False, "full", True), (True, "full", True), (False, "legacy", False)],
+)
+async def test_bypass_selection_on_code_retry(
+    hass: HomeAssistant, panel: Panel, automatic: bool, policy: str, keep: bool
+) -> None:
+    """Retry the same target, never prefill the code, and honor an explicit opt-out."""
+    flow = hass.config_entries.flow
+    form = await flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER},
+        data={**USER, "automatic_discovery": automatic},
+    )
+    before = panel.calls.copy()
+    for attempt in (
+        {
+            **PANEL,
+            "panel_code": "bad-pin",
+            "control_policy": policy,
+            "allow_zone_bypass": True,
+        },
+        {"panel_code": "bad-pin"},
+    ):
+        form = await flow.async_configure(form["flow_id"], attempt)
+        assert form["errors"] == {"panel_code": "invalid_code"}
+        schema = fields(form)
+        assert schema["partition"]["default"] == "2"
+        assert schema["control_policy"]["default"] == policy
+        assert schema["allow_zone_bypass"]["default"] is True
+        assert "bad-pin" not in repr(schema)
+        assert panel.calls == before
+    correction: dict[str, object] = {"panel_code": PANEL["panel_code"]}
+    if not keep:
+        correction["allow_zone_bypass"] = False
+    result = await flow.async_configure(form["flow_id"], correction)
+    await hass.async_block_till_done()
+    entry: ArmmeConfigEntry = result["result"]
+    assert entry.runtime_data.partition == 2
+    assert entry.runtime_data.can_bypass(1) is keep
+    assert not panel.calls["ZoneBypass"]
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_pin_retry_does_not_transfer_permission(
+    hass: HomeAssistant, panel: Panel, automatic: bool
+) -> None:
+    """A preselected checkbox is not consent for another primary partition."""
+    flow = hass.config_entries.flow
+    form = await flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER},
+        data={**USER, "automatic_discovery": automatic},
+    )
+    retry = await flow.async_configure(
+        form["flow_id"],
+        {
+            **PANEL,
+            "panel_code": "bad-pin",
+            "control_policy": "full",
+            "allow_zone_bypass": True,
+        },
+    )
+    result = await flow.async_configure(
+        retry["flow_id"], {**PANEL, "partition": "1", "allow_zone_bypass": True}
+    )
+    assert result["type"] == FlowResultType.FORM
+    assert result["errors"] == {"allow_zone_bypass": "confirm_zone_bypass"}
+    assert fields(result)["partition"]["default"] == "1"
+    assert fields(result)["allow_zone_bypass"]["default"] is False
+    assert not panel.calls["Open"]
+    saved = await flow.async_configure(
+        result["flow_id"], {"panel_code": PANEL["panel_code"]}
+    )
+    await hass.async_block_till_done()
+    entry: ArmmeConfigEntry = saved["result"]
+    assert entry.runtime_data.partition == 1
+    assert entry.runtime_data.can_control(1) and not entry.runtime_data.can_bypass(1)
+    assert not panel.calls["ZoneBypass"]
+
+
+@pytest.mark.parametrize(
+    "restrictions",
+    [
+        {"control_policy": "monitor"},
+        {"control_policy": "arm_only"},
+        {"control_policy": "full", "read_only": True},
+    ],
+)
+async def test_invalid_code_drops_ineligible_bypass_choice(
+    hass: HomeAssistant, panel: Panel, restrictions: dict[str, object]
+) -> None:
+    """Narrow policies cannot preselect bypass on the next attempt."""
+    flow = hass.config_entries.flow
+    form = await flow.async_init(DOMAIN, context={"source": SOURCE_USER}, data=USER)
+    retry = await flow.async_configure(
+        form["flow_id"],
+        {**PANEL, "panel_code": "bad-pin", "allow_zone_bypass": True, **restrictions},
+    )
+    assert retry["errors"] == {"panel_code": "invalid_code"}
+    assert fields(retry)["allow_zone_bypass"]["default"] is False
+    assert not panel.calls["Open"]
+
+
+async def test_bypass_retry_requires_stable_partition_name(
+    hass: HomeAssistant, panel: Panel
+) -> None:
+    """Recheck the choice if the name changes while the code is being corrected."""
+    flow = hass.config_entries.flow
+    form = await flow.async_init(DOMAIN, context={"source": SOURCE_USER}, data=USER)
+    retry = await flow.async_configure(
+        form["flow_id"],
+        {
+            **PANEL,
+            "panel_code": "bad-pin",
+            "control_policy": "full",
+            "allow_zone_bypass": True,
+        },
+    )
+    assert fields(retry)["allow_zone_bypass"]["default"] is True
+    properties(panel, PartitionNames={"1": "Garage", "2": "House"})
+    changed = await flow.async_configure(
+        retry["flow_id"], {"panel_code": PANEL["panel_code"]}
+    )
+    assert changed["errors"] == {"base": "partition_names_changed"}
+    assert fields(changed)["allow_zone_bypass"]["default"] is False
+    assert not panel.calls["Open"]

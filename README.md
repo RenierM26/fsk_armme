@@ -466,8 +466,10 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   support arming only**, even under Full. Make sure you can disarm using
   the keypad or ArmME app.
   **Keep existing limits** preserves legacy restrictions, including any
-  Stay 1-only limit, until you explicitly choose a new policy. Manual
-  mode's **Read-only mode** takes precedence. Policy changes do not cancel
+  Stay 1-only limit, until you explicitly choose a new policy.
+  In manual mode, saving **Monitor only** also turns on **Read-only mode**.
+  To enable alarm controls later, select **Arm only** or **Full where
+  supported** and clear **Read-only mode**. Policy changes do not cancel
   commands already in progress.
 - **Allow zone bypass switches** is a separate permission for the primary
   partition. It defaults to off, including after an upgrade. To opt in,
@@ -476,6 +478,8 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
   permission. The usual panel capability and zone assignment checks still
   apply. Saving Monitor only, Arm only, Stay 1-only or Read-only mode clears
   this permission. Selecting Full later does not turn it back on.
+  When correcting a panel code format error during setup, the checkbox
+  stays selected only for the same panel and primary partition.
 - **Confirmed session timeout** defaults to **Manual recovery**.
   Choose **30 seconds** or a longer timeout only if you know the maximum
   session lifetime for this panel. See [Session recovery](#session-recovery).
