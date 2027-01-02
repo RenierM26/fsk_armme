@@ -91,7 +91,7 @@ async def test_serial_first_seen_by_action(hass: HomeAssistant, panel: Panel) ->
     del panel.devices[0]["SerialNo"]
     form = await user_flow(hass)
     result = await hass.config_entries.flow.async_configure(
-        form["flow_id"], dict(PANEL)
+        form["flow_id"], dict(PANEL, control_policy="full")
     )
     await hass.async_block_till_done()
     entry: ArmmeConfigEntry = result["result"]
@@ -147,7 +147,7 @@ async def test_properties_serial_bound_before_bypass(
     del panel.devices[0]["SerialNo"]
     form = await user_flow(hass)
     result = await hass.config_entries.flow.async_configure(
-        form["flow_id"], dict(PANEL)
+        form["flow_id"], dict(PANEL, control_policy="full", allow_zone_bypass=True)
     )
     await hass.async_block_till_done()
     entry: ArmmeConfigEntry = result["result"]
@@ -346,7 +346,7 @@ async def test_recheck_pending_assignment_before_first_open(
     panel.fail["GetDeviceProperties"] = 503, {}
     form = await user_flow(hass)
     result = await hass.config_entries.flow.async_configure(
-        form["flow_id"], dict(PANEL)
+        form["flow_id"], dict(PANEL, control_policy="full")
     )
     await hass.async_block_till_done()
     entry: ArmmeConfigEntry = result["result"]

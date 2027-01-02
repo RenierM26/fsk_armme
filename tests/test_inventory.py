@@ -449,7 +449,7 @@ async def test_full_grant_unavailable_assignments(
         o["value"] for o in fields(form)["partition"]["selector"]["select"]["options"]
     ] == ["1", "2"]
     result = await flow.async_configure(
-        form["flow_id"], {**PANEL, "control_policy": "full"}
+        form["flow_id"], {**PANEL, "control_policy": "full", "allow_zone_bypass": True}
     )
     await hass.async_block_till_done()
     entry: ArmmeConfigEntry = result["result"]

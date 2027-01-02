@@ -38,7 +38,8 @@ async def _discover(hass: HomeAssistant, policy: str = "full") -> ArmmeConfigEnt
         data={**USER, "automatic_discovery": True},
     )
     result = await flow.async_configure(
-        form["flow_id"], {**PANEL, "control_policy": policy}
+        form["flow_id"],
+        {**PANEL, "control_policy": policy, "allow_zone_bypass": policy == "full"},
     )
     await hass.async_block_till_done()
     entry: ArmmeConfigEntry = result["result"]

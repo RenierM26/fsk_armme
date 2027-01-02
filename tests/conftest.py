@@ -225,13 +225,13 @@ async def hass(
 
 @pytest.fixture
 async def entry(hass: HomeAssistant) -> ArmmeConfigEntry:
-    """Complete setup through the real device flow and wait for a loaded entry."""
+    """Enroll a writable legacy entry with explicit zone controls for command tests."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}, data=USER
     )
     assert result["step_id"] == "device", result
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], dict(PANEL)
+        result["flow_id"], dict(PANEL, control_policy="legacy", allow_zone_bypass=True)
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()

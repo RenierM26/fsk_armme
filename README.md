@@ -19,6 +19,12 @@ determines whether each device uses HTTPS or read-only MQTT. Existing HTTPS
 entries keep their monitoring settings. To try automatic partition discovery
 or the optional MQTT listener, open **Configure**.
 
+**Unreleased upgrade notice:** Review automations, scenes and scripts that
+[disarm or change zone bypass](#controls-and-safety). Bypass controls will
+be disabled by default **even for existing entries**. Check the panel for
+bypassed zones before upgrading. Keep your entry and primary partition;
+your existing alarm control policy and monitoring settings are preserved.
+
 **Breaking change when upgrading from 0.4.0, including manual entries:**
 Even with automatic discovery off, zones the panel explicitly excludes from
 a partition stop reporting there as soon as the update reads the assignments.
@@ -86,7 +92,8 @@ device type when ArmME supplies one. This uses account metadata, not a
 login to each panel. For MQTT, follow [ArmME MQTT](#armme-mqtt). For HTTPS, enter
 the numeric panel code (including leading zeroes) and choose a primary
 partition. **Discover all assigned HTTPS partitions** is suggested at sign-in.
-[Automatic discovery](#monitoring-options) starts in **Monitor only**.
+New HTTPS entries start in **Monitor only** with bypass switches disabled,
+whether you use [automatic discovery](#monitoring-options) or manual setup.
 If ArmME doesn't confirm HTTPS support, partition count and a status route,
 turn off discovery on the panel form to monitor a partition manually.
 The first poll checks panel access. Configure each panel only once.
@@ -454,13 +461,25 @@ Under **Settings → Devices & services → FSK ArmME (MiFalcon) → Configure**
 - **Control policy** applies to all partitions, services and automations.
   **Monitor only** blocks commands, but polling still uses the panel code.
   **Arm only** permits verified arming but blocks disarm and bypass.
-  **Full where supported** also allows disarm and primary-zone bypass where
-  verified on bulk panels. **Individual-status panels support arming only**,
-  even under Full. Make sure you can disarm using the keypad or ArmME app.
+  **Full where supported** also allows disarm on verified bulk panels.
+  It does not by itself enable bypass switches. **Individual-status panels
+  support arming only**, even under Full. Make sure you can disarm using
+  the keypad or ArmME app.
   **Keep existing limits** preserves legacy restrictions, including any
-  Stay 1-only limit, until you explicitly choose a new policy. Manual
-  mode's **Read-only mode** takes precedence. Policy changes do not cancel
+  Stay 1-only limit, until you explicitly choose a new policy.
+  In manual mode, saving **Monitor only** also turns on **Read-only mode**.
+  To enable alarm controls later, select **Arm only** or **Full where
+  supported** and clear **Read-only mode**. Policy changes do not cancel
   commands already in progress.
+- **Allow zone bypass switches** is a separate permission for the primary
+  partition. It defaults to off, including after an upgrade. To opt in,
+  use **Configure**, choose **Full where supported** or keep unrestricted
+  legacy controls, clear **Read-only mode** if shown, and enable the switch
+  permission. The usual panel capability and zone assignment checks still
+  apply. Saving Monitor only, Arm only, Stay 1-only or Read-only mode clears
+  this permission. Selecting Full later does not turn it back on.
+  When correcting a panel code format error during setup, the checkbox
+  stays selected only for the same panel and primary partition.
 - **Confirmed session timeout** defaults to **Manual recovery**.
   Choose **30 seconds** or a longer timeout only if you know the maximum
   session lifetime for this panel. See [Session recovery](#session-recovery).
@@ -692,8 +711,14 @@ system details and may include device names or internal IDs outside ArmME's data
   the action code is empty or omitted. Anyone who can control that entity
   can then disarm it without entering a code.
 - Arming without an action or entity default code uses the configured panel
-  code. Bypass switches use that stored code too. Restrict access to these
-  entities and protect your Home Assistant configuration and backups.
+  code. Restrict access to these entities and protect your Home Assistant
+  configuration and backups.
+- **Zone bypass is opt-in for each HTTPS entry.** If enabled, anyone who
+  can control the switches in Home Assistant can bypass **and restore**
+  zones using the stored code without entering a PIN. Leave this off if
+  you only need to monitor bypass status. Disabling the permission does not
+  change the panel state. Restore any bypassed zones first, or use the
+  keypad or ArmME app to restore them later.
 - An acknowledgement alone is not success. The SDK sends a command at most
   once and checks the resulting state before confirming it. If an action is
   **unconfirmed**, check the panel or the ArmME app before trying again.
@@ -832,11 +857,13 @@ after a fresh status read and confirmed Close.
 
 ## Troubleshooting
 
-**Bypass switches** are under **Configuration** on the device page. They
-keep their entity IDs even if write support is incomplete. If a switch is
-unavailable, check the selected partition and account permissions, then look
-at `bypass` in the integration diagnostics. The counts compare reported
-zones with controllable ones. The SDK requires both `ZoneBypass` and
+**Bypass switches** are under **Configuration** on the device page. When
+permission is off, existing switches become unavailable and automatic
+discovery does not add new ones. Their registered IDs are preserved.
+Check `bypass.blocked_reason` in the integration diagnostics:
+`bypass_disabled` means the switch permission is off. Also check the
+control policy, selected partition and account permissions. The counts
+compare reported zones with controllable ones. The SDK requires both `ZoneBypass` and
 `ZoneStatus`, the zone count and an accessible HTTPS partition.
 `ZonePartitionStatus` alone does not confirm bypass support.
 

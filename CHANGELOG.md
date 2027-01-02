@@ -7,8 +7,21 @@
   the action or deliberately configure a default code on that alarm entity
   in Home Assistant. Scenes restoring `disarmed` do not pass a code, so the
   partition stays armed without an entity default. A default lets anyone
-  with control of the entity disarm without typing a code. Arming, bypass,
-  entity IDs and monitoring settings are unchanged.
+  with control of the entity disarm without typing a code.
+- **Breaking change for zone bypass switches:** New and upgraded HTTPS
+  entries require explicit permission to bypass or restore zones. Review
+  automations, scripts and scenes that use the switches. Already bypassed
+  zones stay bypassed. Check them on the keypad or in ArmME. To allow
+  changes, enable **Configure → Allow zone bypass switches** with Full
+  or unrestricted legacy controls and Read-only mode off. Anyone who can
+  control these switches can then use the saved code without entering a PIN.
+- New manual HTTPS entries now default to **Monitor only**, like automatic
+  discovery. Existing alarm control policies, entity IDs and monitoring
+  settings are preserved. Bypass status remains available where reported.
+- To switch from **Monitor only** to manual alarm controls, select **Arm
+  only** or **Full where supported** and clear **Read-only mode**. Correcting
+  the panel code format during setup preserves an eligible bypass selection
+  for the same panel and primary partition only.
 
 ## [0.5.0](https://github.com/RenierM26/fsk_armme/releases/tag/0.5.0) — 2026-12-29
 

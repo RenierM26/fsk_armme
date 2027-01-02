@@ -14,6 +14,7 @@ CONF_UPDATE_INTERVAL = "update_interval"
 CONF_PARTITION = "partition"
 CONF_PENDING_ASSIGNMENT = "pending_assignment"
 CONF_EXTRA_PARTITIONS = "extra_partitions"
+CONF_ALLOW_ZONE_BYPASS = "allow_zone_bypass"
 CONF_READ_ONLY = "read_only"
 CONF_STAY_ONLY = "stay_only"  # compatibility with existing entries
 CONF_AUTOMATIC = "automatic_discovery"

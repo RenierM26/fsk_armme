@@ -145,7 +145,7 @@ async def test_read_only_blocks_commands(
     with pytest.raises(HomeAssistantError):
         await stay(hass, 2)
     assert panel.calls == before
-    await configure(hass, entry, read_only=False)
+    await configure(hass, entry, read_only=False, allow_zone_bypass=True)
     assert require_state(hass, BYPASS).state == "off"
 
 
