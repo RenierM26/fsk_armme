@@ -149,6 +149,43 @@ async def test_read_only_blocks_commands(
     assert require_state(hass, BYPASS).state == "off"
 
 
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [
+        ({"read_only": True}, "read_only"),
+        ({"stay_only": True}, "stay_only"),
+        ({"control_policy": "arm_only"}, "arm_only"),
+        ({"read_only": True, "stay_only": True}, "read_only"),
+    ],
+    ids=["read-only", "stay-only", "arm-only", "read-only-over-stay-only"],
+)
+async def test_disarm_policy_precedes_code(
+    hass: HomeAssistant,
+    entry: ArmmeConfigEntry,
+    panel: Panel,
+    options: dict[str, object],
+    reason: str,
+) -> None:
+    """An entry that forbids disarming must not ask for a different code."""
+    panel.partitions[1]["AwayArmed"] = True
+    await configure(hass, entry, **options)
+    before = panel.calls.copy()
+    for data in (
+        {},
+        {"code": ""},
+        {"code": "not-digits"},
+        {"code": PANEL["panel_code"]},
+    ):
+        with pytest.raises(ServiceValidationError) as exc:
+            await command(hass, GARAGE, "alarm_disarm", **data)
+        assert exc.value.translation_key == reason
+    with pytest.raises(ServiceValidationError) as exc:
+        await entry.runtime_data.async_set_mode(2, "disarm", None)
+    assert exc.value.translation_key == reason
+    assert panel.calls == before
+    assert require_state(hass, GARAGE).state == "armed_away"
+
+
 async def test_queued_control_during_lockdown(
     hass: HomeAssistant, entry: ArmmeConfigEntry, panel: Panel
 ) -> None:

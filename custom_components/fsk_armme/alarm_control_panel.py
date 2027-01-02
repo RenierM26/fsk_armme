@@ -143,6 +143,7 @@ class ArmmeAlarmControlPanel(ArmmeEntity, AlarmControlPanelEntity):
 
     async def async_alarm_disarm(self, code: str | None = None) -> None:
         """Disarm with the action code or entity default supplied by Home Assistant."""
+        self.coordinator.check_command_policy("disarm")
         if not valid_panel_code(code):
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="invalid_code"

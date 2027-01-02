@@ -1001,6 +1001,20 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
             HomeAssistantError(translation_domain=DOMAIN, translation_key="unavailable")
         )
 
+    def check_command_policy(self, mode: Mode | None, *, stay_id: int = 1) -> None:
+        """Check local restrictions before asking for a code and again after queuing."""
+        if self.read_only:
+            key = "read_only"
+        elif self.stay_only and not (
+            mode == "stay" and type(stay_id) is int and stay_id == 1
+        ):
+            key = "stay_only"
+        elif self.arm_only and mode not in ("stay", "away", "sleep"):
+            key = "arm_only"
+        else:
+            return
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key=key)
+
     def _check_command_entry(self) -> None:
         """Check the entry that supplied this client's credentials and targets."""
         if self.read_only:
@@ -1077,19 +1091,7 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
     ) -> AsyncIterator[Callable[[ControlTarget], bool]]:
         """Reject local restrictions before I/O, then approve live SDK metadata."""
         async with self._transaction:
-            stay_one = mode == "stay" and type(stay_id) is int and stay_id == 1
-            if self.stay_only and not self.read_only and not stay_one:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="stay_only"
-                )
-            if (
-                self.arm_only
-                and not self.read_only
-                and mode not in ("stay", "away", "sleep")
-            ):
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="arm_only"
-                )
+            self.check_command_policy(mode, stay_id=stay_id)
             self._check_command_entry()
             # A cached denial can expire; the SDK checks current grants.
             if self._control_blocked_reason(partition) not in (
@@ -1199,6 +1201,8 @@ class ArmmeDataUpdateCoordinator(DataUpdateCoordinator[MonitoringSnapshot]):
         if pin is None and mode != "disarm":
             pin = self.entry.data[CONF_PANEL_CODE]
         if pin is None or not valid_panel_code(pin):
+            if mode == "disarm":
+                self.check_command_policy(mode)
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="invalid_code"
             )
